@@ -1,24 +1,21 @@
 import React, { useEffect, useState } from 'react';
 import {
-    LayoutDashboard, Server, BookOpen, Activity, AlertTriangle, History,
-    BarChart3, CreditCard, ShieldCheck, Settings, Search, Sun, Moon,
-    Contrast, LogOut, Eye, Sparkles, Clock
+    Sun, Moon, Contrast, Eye, Mail, Lock, LogIn, BarChart3, ShieldCheck, Activity, Users,
 } from 'lucide-react';
 import api, { extraerError } from './api';
+import AppShell from './components/AppShell';
 import {
     DashboardView, EntornosView, AperturaView, MonitoreoView, RiesgoView,
     HistoricosView, ReportesView, PagosView, BitacoraView, AdminView
 } from './pages/Modules';
 
-const ICONOS = {
-    LayoutDashboard, Server, BookOpen, Activity, AlertTriangle, History,
-    BarChart3, CreditCard, ShieldCheck, Settings,
-};
-
 function calcularModoAuto() {
     const hora = new Date().getHours();
     return (hora >= 18 || hora < 6) ? 'noche' : 'dia';
 }
+
+// Rutas de imagenes publicas respetando la subcarpeta del servidor (ej. /inf513/grupo11sa/proyecto2/public)
+const img = (archivo) => `${(typeof window !== 'undefined' && window.APP_BASE_URL) || ''}/img/${archivo}`;
 
 export default function App() {
     const [session, setSession] = useState(null);
@@ -38,10 +35,11 @@ export default function App() {
     // Contador de visitas persistente (Footer obligatorio)
     const [visitas, setVisitas] = useState({ visitas: 0, total_sitio: 0 });
 
-    // Login state
-    const [email, setEmail] = useState('admin@dedte.uagrm.edu.bo');
-    const [password, setPassword] = useState('12345678');
+    // Login (el formulario empieza vacío: no se precargan credenciales en producción)
+    const [email, setEmail] = useState('');
+    const [password, setPassword] = useState('');
     const [loginErr, setLoginErr] = useState('');
+    const [ingresando, setIngresando] = useState(false);
 
     // Aplicar atributos globales de tema, modo y accesibilidad
     useEffect(() => {
@@ -101,13 +99,17 @@ export default function App() {
         if (!body.email || !body.password) {
             return setLoginErr('Debe ingresar su correo electrónico y contraseña.');
         }
+        setIngresando(true);
         try {
             const res = await api.post('/auth/login', body);
             localStorage.setItem('dedte_token', res.data.token);
             setSession(res.data);
             setRuta(res.data.menu[0]?.ruta || '/dashboard');
+            setPassword('');
         } catch (err) {
             setLoginErr(extraerError(err));
+        } finally {
+            setIngresando(false);
         }
     };
 
@@ -120,84 +122,140 @@ export default function App() {
     const tienePermiso = (perm) => (session?.permisos || []).includes(perm);
 
     if (cargando) {
-        return <div className="min-h-screen flex items-center justify-center font-bold">Cargando DEDTE Analytics UAGRM...</div>;
+        return (
+            <div className="min-h-screen flex flex-col items-center justify-center gap-3">
+                <div className="w-10 h-10 rounded-full border-4 border-t-transparent animate-spin" style={{ borderColor: 'var(--accent)', borderTopColor: 'transparent' }} />
+                <div className="text-sm font-semibold opacity-70">Cargando DEDTE Analytics…</div>
+            </div>
+        );
     }
 
     // ===================== PANTALLA DE LOGIN =====================
     if (!session) {
         const demos = [
-            { label: 'Admin (Total)', email: 'admin@dedte.uagrm.edu.bo' },
+            { label: 'Administrador', email: 'admin@dedte.uagrm.edu.bo' },
             { label: 'Directivo', email: 'directivo@dedte.uagrm.edu.bo' },
             { label: 'Analista', email: 'analista@dedte.uagrm.edu.bo' },
             { label: 'Docente', email: 'docente@dedte.uagrm.edu.bo' },
         ];
+        const rasgos = [
+            { icono: BarChart3, texto: 'Indicadores académicos en tiempo real' },
+            { icono: Activity, texto: 'Monitoreo de matrícula, rendimiento y deserción' },
+            { icono: ShieldCheck, texto: 'Acceso por roles y bitácora de auditoría' },
+            { icono: Users, texto: 'Integración con las aulas virtuales Moodle' },
+        ];
         return (
-            <div className="min-h-screen flex flex-col justify-between p-4">
-                <div className="flex justify-end gap-2 flex-wrap">
-                    <select className="themed-input px-2 py-1 text-xs" value={tema} onChange={(e) => setTema(e.target.value)} aria-label="Selector de tema">
-                        <option value="adultos">Tema: Adultos (Institucional)</option>
-                        <option value="jovenes">Tema: Jóvenes (Moderno)</option>
-                        <option value="ninos">Tema: Niños (Lúdico)</option>
-                    </select>
-                    <button onClick={() => setModoPref(modoPref === 'noche' ? 'dia' : 'noche')} className="themed-input px-2.5 py-1 text-xs font-semibold cursor-pointer">
-                        {modoPref === 'noche' ? '☀️ Día' : '🌙 Noche'}
-                    </button>
-                    <button onClick={() => setContraste(contraste === 'alto' ? 'normal' : 'alto')} className="themed-input px-2.5 py-1 text-xs font-semibold cursor-pointer">
-                        Alto Contraste
-                    </button>
-                </div>
-
-                <div className="max-w-md w-full mx-auto themed-card p-8 shadow-xl my-8">
-                    <div className="text-center mb-6">
-                        <div className="text-xs font-bold tracking-widest uppercase opacity-70">UAGRM · FICCT · INF513 · GRUPO #11 SA</div>
-                        <h1 className="text-2xl font-extrabold mt-1" style={{ color: 'var(--accent)' }}>DEDTE Analytics AVA</h1>
-                        <p className="text-sm opacity-75 mt-1">Plataforma Web de Analítica y Monitoreo Moodle (3 Capas)</p>
-                    </div>
-
-                    {loginErr && (
-                        <div className="mb-4 p-3 rounded-lg text-sm font-medium bg-red-50 text-red-800 border border-red-400">
-                            {loginErr}
+            <div className="min-h-screen flex flex-col lg:flex-row">
+                {/* Panel institucional */}
+                <section
+                    className="relative lg:w-[46%] text-white px-6 py-8 sm:px-10 lg:px-14 lg:py-12 flex flex-col overflow-hidden"
+                    style={{ background: 'linear-gradient(145deg, var(--bg-sidebar) 0%, color-mix(in srgb, var(--accent) 70%, var(--bg-sidebar)) 100%)' }}
+                >
+                    <div className="absolute -right-24 -bottom-24 w-96 h-96 rounded-full bg-white/[0.06]" aria-hidden="true" />
+                    <div className="absolute -left-16 -top-20 w-72 h-72 rounded-full bg-white/[0.04]" aria-hidden="true" />
+                    <img src={img('uagrm-logo.png')} alt="Universidad Autónoma Gabriel René Moreno" className="relative h-9 sm:h-11 w-auto self-start" />
+                    <div className="relative mt-8 lg:mt-auto">
+                        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 text-[11px] font-bold uppercase tracking-[0.18em]">
+                            Dirección de Educación a Distancia y Tecnología Educativa
                         </div>
-                    )}
-
-                    <form onSubmit={iniciarSesion} className="space-y-4">
-                        <div>
-                            <label className="block text-xs font-bold mb-1">Correo Institucional</label>
-                            <input className="themed-input w-full px-3 py-2 text-sm" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
-                        </div>
-                        <div>
-                            <label className="block text-xs font-bold mb-1">Contraseña</label>
-                            <input className="themed-input w-full px-3 py-2 text-sm" type="password" value={password} onChange={(e) => setPassword(e.target.value)} required />
-                        </div>
-                        <button type="submit" className="btn-primary w-full py-2.5 font-bold text-sm cursor-pointer">
-                            Iniciar Sesión
-                        </button>
-                    </form>
-
-                    <div className="mt-6 pt-4 border-t" style={{ borderColor: 'var(--border-color)' }}>
-                        <div className="text-xs font-bold opacity-75 mb-2">Acceso rápido por Rol RBAC (clave: 12345678):</div>
-                        <div className="grid grid-cols-2 gap-2">
-                            {demos.map((d) => (
-                                <button
-                                    key={d.email}
-                                    type="button"
-                                    onClick={() => iniciarSesion(null, { email: d.email, password: '12345678' })}
-                                    className="themed-input px-2 py-1.5 text-xs font-semibold hover:opacity-80 cursor-pointer"
-                                >
-                                    {d.label}
-                                </button>
+                        <h1 className="mt-4 text-3xl sm:text-4xl lg:text-5xl font-extrabold leading-tight">DEDTE Analytics</h1>
+                        <p className="mt-3 text-white/80 text-sm sm:text-base max-w-md">
+                            Plataforma de analítica y monitoreo académico de las aulas virtuales de la UAGRM.
+                        </p>
+                        <ul className="mt-6 space-y-3 hidden sm:block">
+                            {rasgos.map(({ icono: Icono, texto }) => (
+                                <li key={texto} className="flex items-center gap-3 text-sm text-white/90">
+                                    <span className="w-8 h-8 rounded-lg bg-white/10 flex items-center justify-center shrink-0"><Icono size={16} /></span>
+                                    {texto}
+                                </li>
                             ))}
+                        </ul>
+                    </div>
+                    <div className="relative mt-8 lg:mt-auto flex items-center gap-3 text-xs text-white/70">
+                        <img src={img('ficct-logo.png')} alt="FICCT" className="w-9 h-11 object-contain rounded bg-white/90 p-0.5" />
+                        <span>FICCT · INF513 Tecnología Web · Grupo #11 SA<br />Kelly Duran · Julio Quispe</span>
+                    </div>
+                </section>
+
+                {/* Formulario */}
+                <section className="flex-1 flex flex-col px-5 py-6 sm:px-10">
+                    <div className="flex justify-end gap-2 flex-wrap">
+                        <select className="themed-input px-2 py-1.5 text-xs" value={tema} onChange={(e) => setTema(e.target.value)} aria-label="Selector de tema">
+                            <option value="adultos">Tema: Adultos</option>
+                            <option value="jovenes">Tema: Jóvenes</option>
+                            <option value="ninos">Tema: Niños</option>
+                        </select>
+                        <button onClick={() => setModoPref(modoPref === 'noche' ? 'dia' : 'noche')} className="themed-input px-2.5 py-1.5 text-xs font-semibold cursor-pointer flex items-center gap-1.5">
+                            {modoPref === 'noche' ? <><Sun size={14} /> Día</> : <><Moon size={14} /> Noche</>}
+                        </button>
+                        <button onClick={() => setContraste(contraste === 'alto' ? 'normal' : 'alto')} className="themed-input px-2.5 py-1.5 text-xs font-semibold cursor-pointer flex items-center gap-1.5" aria-pressed={contraste === 'alto'}>
+                            <Contrast size={14} /> Contraste
+                        </button>
+                    </div>
+
+                    <div className="flex-1 flex items-center justify-center py-8">
+                        <div className="w-full max-w-sm">
+                            <h2 className="text-2xl font-extrabold">Iniciar sesión</h2>
+                            <p className="text-sm opacity-70 mt-1 mb-6">Ingrese con su correo institucional.</p>
+
+                            {loginErr && (
+                                <div role="alert" className="mb-4 p-3 rounded-lg text-sm font-medium bg-red-50 text-red-800 border border-red-300">
+                                    {loginErr}
+                                </div>
+                            )}
+
+                            <form onSubmit={iniciarSesion} className="space-y-4" noValidate>
+                                <div>
+                                    <label htmlFor="email" className="block text-xs font-bold mb-1.5">Correo institucional</label>
+                                    <div className="relative">
+                                        <Mail size={16} className="absolute left-3 top-1/2 -translate-y-1/2 opacity-50" aria-hidden="true" />
+                                        <input id="email" className="themed-input w-full pl-9 pr-3 py-2.5 text-sm" type="email" autoComplete="username"
+                                            placeholder="usuario@dedte.uagrm.edu.bo" value={email} onChange={(e) => setEmail(e.target.value)} required />
+                                    </div>
+                                </div>
+                                <div>
+                                    <label htmlFor="password" className="block text-xs font-bold mb-1.5">Contraseña</label>
+                                    <div className="relative">
+                                        <Lock size={16} className="absolute left-3 top-1/2 -translate-y-1/2 opacity-50" aria-hidden="true" />
+                                        <input id="password" className="themed-input w-full pl-9 pr-3 py-2.5 text-sm" type="password" autoComplete="current-password"
+                                            placeholder="••••••••" value={password} onChange={(e) => setPassword(e.target.value)} required />
+                                    </div>
+                                </div>
+                                <button type="submit" disabled={ingresando} className="btn-primary w-full py-2.5 font-bold text-sm cursor-pointer flex items-center justify-center gap-2 disabled:opacity-60">
+                                    <LogIn size={16} /> {ingresando ? 'Ingresando…' : 'Iniciar Sesión'}
+                                </button>
+                            </form>
+
+                            <div className="mt-8">
+                                <div className="flex items-center gap-3 text-[11px] font-bold uppercase tracking-wider opacity-60">
+                                    <span className="flex-1 border-t" style={{ borderColor: 'var(--border-color)' }} />
+                                    Acceso rápido de demostración
+                                    <span className="flex-1 border-t" style={{ borderColor: 'var(--border-color)' }} />
+                                </div>
+                                <div className="grid grid-cols-2 gap-2 mt-3">
+                                    {demos.map((d) => (
+                                        <button
+                                            key={d.email}
+                                            type="button"
+                                            onClick={() => iniciarSesion(null, { email: d.email, password: '12345678' })}
+                                            className="themed-input px-2 py-2 text-xs font-semibold hover:opacity-80 cursor-pointer"
+                                        >
+                                            {d.label}
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
                         </div>
                     </div>
-                </div>
 
-                {/* Footer obligatorio con contador de visitas */}
-                <footer className="themed-card px-5 py-3 text-xs flex flex-wrap justify-between items-center gap-2">
-                    <span>UAGRM · FICCT · INF513 Grupo #11 SA (Kelly Duran · Julio Quispe)</span>
-                    <span className="font-bold flex items-center gap-1.5">
-                        <Eye size={14} /> Visitas en esta página: {visitas.visitas} · Total del sitio: {visitas.total_sitio}
-                    </span>
-                </footer>
+                    {/* Footer obligatorio con contador de visitas */}
+                    <footer className="text-xs flex flex-col sm:flex-row gap-1 sm:justify-between opacity-80">
+                        <span>© UAGRM · DEDTE · INF513 Grupo #11 SA</span>
+                        <span className="font-semibold flex items-center gap-1.5" style={{ color: 'var(--accent)' }}>
+                            <Eye size={14} /> Visitas en esta página: {visitas.visitas} · Total del sitio: {visitas.total_sitio}
+                        </span>
+                    </footer>
+                </section>
             </div>
         );
     }
@@ -220,121 +278,14 @@ export default function App() {
     };
 
     return (
-        <div className="min-h-screen flex flex-col md:flex-row">
-            {/* Sidebar Dinámico desde Base de Datos (RBAC) */}
-            <aside className="w-full md:w-64 text-white flex flex-col shrink-0" style={{ backgroundColor: 'var(--bg-sidebar)' }}>
-                <div className="p-5 border-b border-white/10">
-                    <div className="text-[10px] uppercase tracking-widest opacity-70">UAGRM · DEDTE · G11</div>
-                    <div className="text-lg font-extrabold mt-0.5">DEDTE Analytics</div>
-                    <div className="mt-2 inline-block px-2 py-0.5 text-[11px] rounded-full bg-white/15 font-semibold">
-                        Rol: {session.usuario.rol_codigo}
-                    </div>
-                </div>
-
-                <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
-                    {session.menu.map((item) => {
-                        const Icon = ICONOS[item.icono] || LayoutDashboard;
-                        const active = ruta === item.ruta;
-                        return (
-                            <button
-                                key={item.id}
-                                onClick={() => setRuta(item.ruta)}
-                                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition cursor-pointer ${
-                                    active ? 'bg-white/20 text-white font-bold' : 'text-white/80 hover:bg-white/10'
-                                }`}
-                            >
-                                <Icon size={17} />
-                                <span>{item.titulo}</span>
-                            </button>
-                        );
-                    })}
-                </nav>
-
-                <div className="p-4 border-t border-white/10 text-xs">
-                    <div className="font-bold truncate">{session.usuario.nombre} {session.usuario.apellido}</div>
-                    <div className="opacity-70 truncate mb-3">{session.usuario.email}</div>
-                    <button onClick={cerrarSesion} className="w-full flex items-center justify-center gap-2 py-2 rounded-lg bg-red-600/90 hover:bg-red-600 text-white font-bold cursor-pointer">
-                        <LogOut size={14} /> Cerrar Sesión
-                    </button>
-                </div>
-            </aside>
-
-            {/* Contenido Principal + Header (Búsqueda Global + Temas + Accesibilidad) + Footer */}
-            <div className="flex-1 flex flex-col min-w-0">
-                <header className="themed-card rounded-none border-x-0 border-t-0 px-5 py-3 flex flex-wrap items-center justify-between gap-3 sticky top-0 z-20">
-                    {/* Requisito #9: Búsqueda Global en Header */}
-                    <div className="relative flex-1 min-w-[220px] max-w-md">
-                        <Search size={16} className="absolute left-3 top-2.5 opacity-60" />
-                        <input
-                            type="text"
-                            className="themed-input w-full pl-9 pr-3 py-1.5 text-sm"
-                            placeholder="Búsqueda global: aulas, entornos, usuarios, riesgo..."
-                            value={busqueda}
-                            onChange={(e) => setBusqueda(e.target.value)}
-                        />
-                        {resultados.length > 0 && (
-                            <div className="themed-card absolute left-0 right-0 mt-1 shadow-xl z-30 max-h-72 overflow-y-auto">
-                                {resultados.map((res, idx) => (
-                                    <button
-                                        key={idx}
-                                        onClick={() => { setRuta(res.ruta); setBusqueda(''); setResultados([]); }}
-                                        className="w-full text-left px-3 py-2 border-b hover:opacity-80 cursor-pointer"
-                                        style={{ borderColor: 'var(--border-color)' }}
-                                    >
-                                        <div className="text-[11px] font-bold" style={{ color: 'var(--accent)' }}>{res.tipo}</div>
-                                        <div className="text-sm font-semibold">{res.titulo}</div>
-                                        <div className="text-xs opacity-75">{res.subtitulo}</div>
-                                    </button>
-                                ))}
-                            </div>
-                        )}
-                    </div>
-
-                    {/* Requisito #5: 3 Temas + Día/Noche/Auto + Accesibilidad WCAG */}
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                        <div className="flex items-center gap-1">
-                            <Sparkles size={14} />
-                            <select className="themed-input px-2 py-1" value={tema} onChange={(e) => setTema(e.target.value)} aria-label="Tema por segmento">
-                                <option value="adultos">Adultos</option>
-                                <option value="jovenes">Jóvenes</option>
-                                <option value="ninos">Niños</option>
-                            </select>
-                        </div>
-
-                        <div className="flex items-center gap-1">
-                            <button onClick={() => setModoPref('dia')} className={`themed-input px-2 py-1 cursor-pointer ${modoPref === 'dia' ? 'font-extrabold underline' : ''}`} title="Modo Día"><Sun size={14} /></button>
-                            <button onClick={() => setModoPref('noche')} className={`themed-input px-2 py-1 cursor-pointer ${modoPref === 'noche' ? 'font-extrabold underline' : ''}`} title="Modo Noche"><Moon size={14} /></button>
-                            <button onClick={() => setModoPref('auto')} className={`themed-input px-2 py-1 cursor-pointer flex items-center gap-1 ${modoPref === 'auto' ? 'font-extrabold underline' : ''}`} title="Automático según horario"><Clock size={13} /> Auto</button>
-                        </div>
-
-                        <div className="flex items-center gap-1">
-                            <button onClick={() => setEscalaFuente((s) => Math.max(90, s - 10))} className="themed-input px-2 py-1 font-bold cursor-pointer" title="Reducir fuente">A-</button>
-                            <span className="font-mono">{escalaFuente}%</span>
-                            <button onClick={() => setEscalaFuente((s) => Math.min(130, s + 10))} className="themed-input px-2 py-1 font-bold cursor-pointer" title="Aumentar fuente">A+</button>
-                        </div>
-
-                        <button
-                            onClick={() => setContraste(contraste === 'alto' ? 'normal' : 'alto')}
-                            className="themed-input px-2.5 py-1 font-bold flex items-center gap-1 cursor-pointer"
-                            title="Alternar Alto Contraste WCAG"
-                        >
-                            <Contrast size={14} /> {contraste === 'alto' ? 'Normal' : 'Contraste'}
-                        </button>
-                    </div>
-                </header>
-
-                <main className="flex-1 p-5 md:p-6">
-                    {renderVista()}
-                </main>
-
-                {/* Requisito #7: Contador de Visitas Persistente en Footer */}
-                <footer className="themed-card rounded-none border-x-0 border-b-0 px-5 py-3 text-xs flex flex-wrap justify-between items-center gap-2">
-                    <span><strong>DEDTE Analytics UAGRM</strong> · INF513 Proyecto Final (Laravel + React API RESTful) · Grupo #11 SA</span>
-                    <span className="font-bold flex items-center gap-1.5" style={{ color: 'var(--accent)' }}>
-                        <Eye size={14} /> Visitas en esta vista ({ruta}): {visitas.visitas} · Total acumulado del sitio: {visitas.total_sitio}
-                    </span>
-                </footer>
-            </div>
-        </div>
+        <AppShell
+            session={session} ruta={ruta} setRuta={setRuta} cerrarSesion={cerrarSesion}
+            busqueda={busqueda} setBusqueda={setBusqueda} resultados={resultados} setResultados={setResultados}
+            tema={tema} setTema={setTema} modoPref={modoPref} setModoPref={setModoPref}
+            escalaFuente={escalaFuente} setEscalaFuente={setEscalaFuente} contraste={contraste} setContraste={setContraste}
+            visitas={visitas}
+        >
+            {renderVista()}
+        </AppShell>
     );
 }
