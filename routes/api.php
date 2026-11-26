@@ -17,12 +17,15 @@ Route::middleware('api.auth')->group(function () {
 
     // CU6 & CU8: Dashboard y Estadísticas
     Route::get('/dashboard', [DedteController::class, 'dashboard'])->middleware('permiso:dashboard.ver');
+    Route::post('/sync-moodle-activos', [DedteController::class, 'syncMoodleActivos'])->middleware('permiso:dashboard.ver');
 
     // CU2: Entornos Moodle
     Route::get('/entornos', [DedteController::class, 'entornosIndex'])->middleware('permiso:entornos.ver');
     Route::post('/entornos', [DedteController::class, 'entornosStore'])->middleware('permiso:entornos.editar');
     Route::put('/entornos/{id}', [DedteController::class, 'entornosUpdate'])->middleware('permiso:entornos.editar');
     Route::delete('/entornos/{id}', [DedteController::class, 'entornosDestroy'])->middleware('permiso:entornos.editar');
+    Route::post('/entornos/{id}/test-moodle', [DedteController::class, 'entornosTestMoodle'])->middleware('permiso:entornos.editar');
+    Route::post('/entornos/{id}/sync-moodle', [DedteController::class, 'entornosSyncMoodle'])->middleware('permiso:entornos.editar');
 
     // CU3: Apertura e Infraestructura
     Route::get('/apertura', [DedteController::class, 'aperturaIndex'])->middleware('permiso:apertura.ver');

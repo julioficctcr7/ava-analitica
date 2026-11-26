@@ -45,6 +45,9 @@ export function DashboardView() {
     const [globalMode, setGlobalMode] = useState('count'); // 'count' (#) | 'pct' (%)
     const [materiaSel, setMateriaSel] = useState(null);
     const [filtros, setFiltros] = useState({ entorno_id: 'TODOS', facultad: 'TODAS', carrera: 'TODAS', gestion: 'TODAS', nivel: 'TODOS' });
+    const [syncing, setSyncing] = useState(false);
+    const [liveMode, setLiveMode] = useState(false);
+    const [syncBanner, setSyncBanner] = useState(null);
 
     const cargar = (f = filtros) => {
         const params = new URLSearchParams();
@@ -54,7 +57,28 @@ export function DashboardView() {
             .catch((e) => setError(extraerError(e)));
     };
 
+    const sincronizarMoodle = async (silencioso = false) => {
+        setSyncing(true);
+        try {
+            const res = await api.post('/sync-moodle-activos');
+            if (!silencioso || res.data.sincronizados > 0) {
+                setSyncBanner({ tipo: 'ok', texto: `${res.data.message} (${res.data.sincronizado_en || new Date().toLocaleTimeString()})` });
+            }
+            cargar(filtros);
+        } catch (err) {
+            setSyncBanner({ tipo: 'error', texto: extraerError(err) });
+        } finally {
+            setSyncing(false);
+        }
+    };
+
     useEffect(() => { cargar(filtros); }, []);
+
+    useEffect(() => {
+        if (!liveMode) return;
+        const timer = setInterval(() => { sincronizarMoodle(true); }, 15000);
+        return () => clearInterval(timer);
+    }, [liveMode, filtros]);
 
     const actualizarFiltro = (campo, valor) => {
         const next = { ...filtros, [campo]: valor };
@@ -105,10 +129,30 @@ export function DashboardView() {
                         </div>
                         <h1 className="text-xl font-extrabold mt-0.5">Centro de Control y Analítica Académica DEDTE</h1>
                     </div>
-                    <div className="flex flex-wrap gap-2">
+                    <div className="flex flex-wrap gap-2 items-center">
                         <span className="px-3 py-1 rounded-full text-xs font-bold" style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}>
                             Mostrando {k.total_aulas} materias ({k.total_inscritos} estudiantes)
                         </span>
+                        <button
+                            onClick={() => sincronizarMoodle(false)}
+                            disabled={syncing}
+                            className="px-3 py-1 rounded-lg text-xs font-bold bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+                            title="Consume la API REST de Moodle en vivo (cursos, inscritos, calificaciones y alertas)"
+                        >
+                            {syncing ? 'Sincronizando Moodle...' : 'Sincronizar Moodle API'}
+                        </button>
+                        <button
+                            onClick={() => {
+                                const next = !liveMode;
+                                setLiveMode(next);
+                                if (next) sincronizarMoodle(false);
+                            }}
+                            className={`px-3 py-1 rounded-lg text-xs font-bold cursor-pointer border ${liveMode ? 'bg-emerald-600 text-white border-emerald-600' : ''}`}
+                            style={!liveMode ? { borderColor: 'var(--border-color)' } : {}}
+                            title="Sincroniza automáticamente con Moodle cada 15 segundos"
+                        >
+                            {liveMode ? '● Tiempo Real ON (15s)' : '○ Tiempo Real OFF'}
+                        </button>
                         <button onClick={exportarCSV} className="px-3 py-1 rounded-lg text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer">
                             Exportar Excel (CSV)
                         </button>
@@ -120,6 +164,7 @@ export function DashboardView() {
                         </button>
                     </div>
                 </div>
+                <AlertBanner msg={syncBanner} onClose={() => setSyncBanner(null)} />
 
                 <div className="grid grid-cols-2 md:grid-cols-5 gap-2 pt-2 border-t" style={{ borderColor: 'var(--border-color)' }}>
                     <select className="themed-input px-2.5 py-1.5 text-xs" value={filtros.entorno_id} onChange={(e) => actualizarFiltro('entorno_id', e.target.value)}>
@@ -532,11 +577,13 @@ export function DashboardView() {
 
 // ===================== CU2: ENTORNOS MOODLE =====================
 export function EntornosView({ puedeEditar }) {
-    const empty = { codigo: '', nombre: '', tipo: 'VIRTUAL', url_base: 'https://ava.uagrm.edu.bo/', version_moodle: '5.1', estado_conexion: 'ACTIVO' };
+    const empty = { codigo: '', nombre: '', tipo: 'VIRTUAL', url_base: 'https://ava.uagrm.edu.bo/', ws_token: '', version_moodle: '5.1', estado_conexion: 'ACTIVO' };
     const [items, setItems] = useState([]);
     const [msg, setMsg] = useState(null);
     const [editId, setEditId] = useState(null);
     const [form, setForm] = useState(empty);
+    const [busyId, setBusyId] = useState(null);
+    const [verGuia, setVerGuia] = useState(false);
 
     const cargar = () => api.get('/entornos').then((r) => setItems(r.data)).catch((e) => setMsg({ tipo: 'error', texto: extraerError(e) }));
     useEffect(() => { cargar(); }, []);
@@ -547,7 +594,9 @@ export function EntornosView({ puedeEditar }) {
             return setMsg({ tipo: 'error', texto: 'El código y el nombre del entorno son obligatorios.' });
         }
         try {
-            const res = editId ? await api.put(`/entornos/${editId}`, form) : await api.post('/entornos', form);
+            const payload = { ...form };
+            if (editId && !payload.ws_token.trim()) delete payload.ws_token;
+            const res = editId ? await api.put(`/entornos/${editId}`, payload) : await api.post('/entornos', payload);
             setMsg({ tipo: 'ok', texto: res.data.message });
             setEditId(null);
             setForm(empty);
@@ -561,8 +610,34 @@ export function EntornosView({ puedeEditar }) {
         setEditId(it.id);
         setForm({
             codigo: it.codigo, nombre: it.nombre, tipo: it.tipo,
-            url_base: it.url_base, version_moodle: it.version_moodle, estado_conexion: it.estado_conexion,
+            url_base: it.url_base, ws_token: '', version_moodle: it.version_moodle, estado_conexion: it.estado_conexion,
         });
+    };
+
+    const probarMoodle = async (id) => {
+        setBusyId(`test-${id}`);
+        try {
+            const res = await api.post(`/entornos/${id}/test-moodle`);
+            setMsg({ tipo: 'ok', texto: res.data.message });
+            cargar();
+        } catch (err) {
+            setMsg({ tipo: 'error', texto: extraerError(err) });
+        } finally {
+            setBusyId(null);
+        }
+    };
+
+    const sincronizarEntorno = async (id) => {
+        setBusyId(`sync-${id}`);
+        try {
+            const res = await api.post(`/entornos/${id}/sync-moodle`);
+            setMsg({ tipo: 'ok', texto: `${res.data.message} · Recarga el Dashboard o activa Tiempo Real para ver los KPIs en vivo.` });
+            cargar();
+        } catch (err) {
+            setMsg({ tipo: 'error', texto: extraerError(err) });
+        } finally {
+            setBusyId(null);
+        }
     };
 
     const eliminar = async (id) => {
@@ -579,25 +654,51 @@ export function EntornosView({ puedeEditar }) {
 
     return (
         <div className="space-y-5">
-            <h1 className="text-2xl font-extrabold">Conexión de Entornos Moodle (CU2)</h1>
+            <div className="flex flex-wrap justify-between items-center gap-2">
+                <h1 className="text-2xl font-extrabold">Conexión de Entornos Moodle (CU2 · API REST)</h1>
+                <button
+                    type="button"
+                    onClick={() => setVerGuia(!verGuia)}
+                    className="px-3 py-1.5 rounded-lg text-xs font-bold border cursor-pointer"
+                    style={{ borderColor: 'var(--border-color)' }}
+                >
+                    {verGuia ? 'Ocultar guía Moodle API' : '¿Cómo conectar tu Moodle 5.1?'}
+                </button>
+            </div>
             <AlertBanner msg={msg} onClose={() => setMsg(null)} />
+
+            {verGuia && (
+                <div className="themed-card p-4 text-xs space-y-2 border-l-4 border-indigo-600">
+                    <div className="font-bold text-sm">Configuración en Moodle 5.1 (Administración del sitio → Servidor → Servicios web)</div>
+                    <ol className="list-decimal ml-5 space-y-1">
+                        <li><strong>Activar servicios web</strong> y habilitar el protocolo <strong>REST</strong>.</li>
+                        <li>Crear un <strong>Servicio externo</strong> (ej. <code>DEDTE Analitica</code>) habilitado y agregar estas 4 funciones:
+                            <code className="block mt-1 p-1.5 rounded bg-black/5">core_webservice_get_site_info · core_course_get_courses · core_enrol_get_enrolled_users · gradereport_user_get_grade_items</code>
+                        </li>
+                        <li>En <strong>Administrar tokens</strong>, crear un token para tu usuario administrador en ese servicio y pegarlo aquí en el campo <strong>Token Web Service (wstoken)</strong>.</li>
+                    </ol>
+                </div>
+            )}
 
             {puedeEditar && (
                 <form onSubmit={guardar} className="themed-card p-5 grid grid-cols-1 md:grid-cols-3 gap-3">
-                    <input className="themed-input px-3 py-2 text-sm" placeholder="Código (ej. AVA-POSG)" value={form.codigo} onChange={(e) => setForm({ ...form, codigo: e.target.value })} required />
+                    <input className="themed-input px-3 py-2 text-sm" placeholder="Código (ej. MOODLE-PRUEBA)" value={form.codigo} onChange={(e) => setForm({ ...form, codigo: e.target.value })} required />
                     <input className="themed-input px-3 py-2 text-sm" placeholder="Nombre del entorno" value={form.nombre} onChange={(e) => setForm({ ...form, nombre: e.target.value })} required />
                     <select className="themed-input px-3 py-2 text-sm" value={form.tipo} onChange={(e) => setForm({ ...form, tipo: e.target.value })}>
                         <option value="VIRTUAL">VIRTUAL</option>
                         <option value="PRESENCIAL">PRESENCIAL</option>
                         <option value="CAPACITACION">CAPACITACION</option>
                     </select>
-                    <input className="themed-input px-3 py-2 text-sm" type="url" placeholder="https://ava.uagrm.edu.bo/..." value={form.url_base} onChange={(e) => setForm({ ...form, url_base: e.target.value })} required />
-                    <input className="themed-input px-3 py-2 text-sm" placeholder="Versión (ej. 5.1)" value={form.version_moodle} onChange={(e) => setForm({ ...form, version_moodle: e.target.value })} required />
-                    <select className="themed-input px-3 py-2 text-sm" value={form.estado_conexion} onChange={(e) => setForm({ ...form, estado_conexion: e.target.value })}>
-                        <option value="ACTIVO">ACTIVO</option>
-                        <option value="MANTENIMIENTO">MANTENIMIENTO</option>
-                        <option value="INACTIVO">INACTIVO</option>
-                    </select>
+                    <input className="themed-input px-3 py-2 text-sm" type="url" placeholder="URL Moodle (ej. https://tu-moodle.com)" value={form.url_base} onChange={(e) => setForm({ ...form, url_base: e.target.value })} required />
+                    <input className="themed-input px-3 py-2 text-sm" placeholder={editId ? 'Token Web Service Moodle (dejar vacío para conservar)' : 'Token Web Service Moodle (wstoken)'} value={form.ws_token} onChange={(e) => setForm({ ...form, ws_token: e.target.value })} />
+                    <div className="grid grid-cols-2 gap-2">
+                        <input className="themed-input px-3 py-2 text-sm" placeholder="Versión (5.1)" value={form.version_moodle} onChange={(e) => setForm({ ...form, version_moodle: e.target.value })} required />
+                        <select className="themed-input px-3 py-2 text-sm" value={form.estado_conexion} onChange={(e) => setForm({ ...form, estado_conexion: e.target.value })}>
+                            <option value="ACTIVO">ACTIVO</option>
+                            <option value="MANTENIMIENTO">MANTENIMIENTO</option>
+                            <option value="INACTIVO">INACTIVO</option>
+                        </select>
+                    </div>
                     <div className="md:col-span-3 flex gap-2">
                         <button type="submit" className="btn-primary px-5 py-2 text-sm font-bold cursor-pointer">
                             {editId ? 'Guardar Cambios' : 'Registrar Entorno'}
@@ -615,7 +716,7 @@ export function EntornosView({ puedeEditar }) {
                 <table className="w-full text-sm">
                     <thead className="border-b" style={{ borderColor: 'var(--border-color)' }}>
                         <tr className="text-left">
-                            <th className="p-3">Código</th><th className="p-3">Nombre</th><th className="p-3">Tipo</th><th className="p-3">URL</th><th className="p-3">Versión</th><th className="p-3">Estado</th>
+                            <th className="p-3">Código</th><th className="p-3">Nombre</th><th className="p-3">URL &amp; API Token</th><th className="p-3">Versión</th><th className="p-3">Estado</th><th className="p-3">Última Sincronización</th>
                             {puedeEditar && <th className="p-3">Acciones</th>}
                         </tr>
                     </thead>
@@ -623,13 +724,44 @@ export function EntornosView({ puedeEditar }) {
                         {items.map((it) => (
                             <tr key={it.id} className="border-b" style={{ borderColor: 'var(--border-color)' }}>
                                 <td className="p-3 font-bold">{it.codigo}</td>
-                                <td className="p-3">{it.nombre}</td>
-                                <td className="p-3">{it.tipo}</td>
-                                <td className="p-3 text-xs">{it.url_base}</td>
-                                <td className="p-3">{it.version_moodle}</td>
+                                <td className="p-3">
+                                    <div>{it.nombre}</div>
+                                    <div className="text-xs opacity-60">{it.tipo}</div>
+                                </td>
+                                <td className="p-3 text-xs">
+                                    <div>{it.url_base}</div>
+                                    <div className="mt-0.5">
+                                        {it.tiene_token
+                                            ? <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-mono">WS Token: {it.ws_token_preview}</span>
+                                            : <span className="opacity-50">Sin token REST</span>}
+                                    </div>
+                                </td>
+                                <td className="p-3 text-xs">{it.version_moodle}</td>
                                 <td className="p-3"><SemaforoBadge valor={it.estado_conexion === 'ACTIVO' ? 'VERDE' : (it.estado_conexion === 'MANTENIMIENTO' ? 'AMARILLO' : 'ROJO')} /></td>
+                                <td className="p-3 text-xs opacity-80 max-w-xs">
+                                    <div>{it.ultima_sinc ? String(it.ultima_sinc).slice(0, 19) : '—'}</div>
+                                    {it.ultimo_mensaje_sinc && <div className="text-[11px] opacity-75">{it.ultimo_mensaje_sinc}</div>}
+                                </td>
                                 {puedeEditar && (
-                                    <td className="p-3 space-x-3 whitespace-nowrap">
+                                    <td className="p-3 space-x-2 whitespace-nowrap">
+                                        {it.tiene_token && (
+                                            <>
+                                                <button
+                                                    onClick={() => probarMoodle(it.id)}
+                                                    disabled={busyId === `test-${it.id}`}
+                                                    className="px-2 py-1 rounded bg-slate-700 text-white text-xs font-bold hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+                                                >
+                                                    {busyId === `test-${it.id}` ? '...' : 'Probar API'}
+                                                </button>
+                                                <button
+                                                    onClick={() => sincronizarEntorno(it.id)}
+                                                    disabled={busyId === `sync-${it.id}`}
+                                                    className="px-2 py-1 rounded bg-indigo-600 text-white text-xs font-bold hover:bg-indigo-700 cursor-pointer disabled:opacity-50"
+                                                >
+                                                    {busyId === `sync-${it.id}` ? 'Sinc...' : 'Sincronizar'}
+                                                </button>
+                                            </>
+                                        )}
                                         <button onClick={() => iniciarEdicion(it)} className="text-blue-600 text-xs font-bold hover:underline cursor-pointer">Editar</button>
                                         <button onClick={() => eliminar(it.id)} className="text-red-600 text-xs font-bold hover:underline cursor-pointer">Eliminar</button>
                                     </td>

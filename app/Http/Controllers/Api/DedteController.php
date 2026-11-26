@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Services\MoodleSyncService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -302,7 +303,14 @@ class DedteController extends Controller
     // ===================== CU2: ENTORNOS MOODLE =====================
     public function entornosIndex()
     {
-        return response()->json(DB::table('entornos_moodle')->orderBy('id')->get());
+        $rows = DB::table('entornos_moodle')->orderBy('id')->get()->map(function ($e) {
+            $token = (string) ($e->ws_token ?? '');
+            $e->tiene_token = $token !== '';
+            $e->ws_token_preview = $token !== '' ? substr($token, 0, 4) . '••••' . substr($token, -4) : null;
+            unset($e->ws_token);
+            return $e;
+        });
+        return response()->json($rows);
     }
 
     public function entornosStore(Request $request)
@@ -312,6 +320,7 @@ class DedteController extends Controller
             'nombre'          => ['required', 'string', 'max:100'],
             'tipo'            => ['required', 'in:VIRTUAL,PRESENCIAL,CAPACITACION'],
             'url_base'        => ['required', 'url', 'max:200'],
+            'ws_token'        => ['nullable', 'string', 'max:120'],
             'version_moodle'  => ['required', 'string', 'max:20'],
             'estado_conexion' => ['required', 'in:ACTIVO,INACTIVO,MANTENIMIENTO'],
         ], [
@@ -324,10 +333,11 @@ class DedteController extends Controller
         ]);
 
         $id = DB::table('entornos_moodle')->insertGetId(array_merge($d, [
-            'codigo' => strtoupper($d['codigo']),
+            'codigo'      => strtoupper($d['codigo']),
+            'ws_token'    => isset($d['ws_token']) && trim($d['ws_token']) !== '' ? trim($d['ws_token']) : null,
             'ultima_sinc' => now(),
-            'created_at' => now(),
-            'updated_at' => now(),
+            'created_at'  => now(),
+            'updated_at'  => now(),
         ]));
         $this->registrarBitacora($request, 'CREAR_ENTORNO', "Entorno #{$id} ({$d['codigo']})");
         return response()->json(['message' => 'Entorno Moodle registrado correctamente.', 'id' => $id], 201);
@@ -343,6 +353,7 @@ class DedteController extends Controller
             'nombre'          => ['required', 'string', 'max:100'],
             'tipo'            => ['required', 'in:VIRTUAL,PRESENCIAL,CAPACITACION'],
             'url_base'        => ['required', 'url', 'max:200'],
+            'ws_token'        => ['nullable', 'string', 'max:120'],
             'version_moodle'  => ['required', 'string', 'max:20'],
             'estado_conexion' => ['required', 'in:ACTIVO,INACTIVO,MANTENIMIENTO'],
         ], [
@@ -350,10 +361,20 @@ class DedteController extends Controller
             'url_base.url'  => 'La URL base debe ser una dirección web válida.',
         ]);
 
-        DB::table('entornos_moodle')->where('id', $id)->update(array_merge($d, [
-            'codigo'     => strtoupper($d['codigo']),
-            'updated_at' => now(),
-        ]));
+        $update = [
+            'codigo'          => strtoupper($d['codigo']),
+            'nombre'          => $d['nombre'],
+            'tipo'            => $d['tipo'],
+            'url_base'        => $d['url_base'],
+            'version_moodle'  => $d['version_moodle'],
+            'estado_conexion' => $d['estado_conexion'],
+            'updated_at'      => now(),
+        ];
+        if (!empty($d['ws_token']) && trim($d['ws_token']) !== '') {
+            $update['ws_token'] = trim($d['ws_token']);
+        }
+
+        DB::table('entornos_moodle')->where('id', $id)->update($update);
         $this->registrarBitacora($request, 'ACTUALIZAR_ENTORNO', "Entorno #{$id} ({$d['codigo']})");
         return response()->json(['message' => 'Entorno Moodle actualizado correctamente.']);
     }
@@ -367,6 +388,78 @@ class DedteController extends Controller
         DB::table('entornos_moodle')->where('id', $id)->delete();
         $this->registrarBitacora($request, 'ELIMINAR_ENTORNO', "Entorno #{$id}");
         return response()->json(['message' => 'Entorno Moodle eliminado correctamente.']);
+    }
+
+    public function entornosTestMoodle(Request $request, int $id, MoodleSyncService $moodle)
+    {
+        $entorno = DB::table('entornos_moodle')->where('id', $id)->first();
+        if (!$entorno) {
+            return response()->json(['message' => 'El entorno Moodle no existe.'], 404);
+        }
+        try {
+            $info = $moodle->testConnection($entorno);
+            $this->registrarBitacora($request, 'TEST_MOODLE_API', "Entorno {$entorno->codigo} · {$info['sitename']} ({$info['release']})");
+            return response()->json([
+                'message' => "Conexión exitosa con {$info['sitename']} (Moodle {$info['release']}).",
+                'info'    => $info,
+            ]);
+        } catch (\Throwable $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+    }
+
+    public function entornosSyncMoodle(Request $request, int $id, MoodleSyncService $moodle)
+    {
+        $entorno = DB::table('entornos_moodle')->where('id', $id)->first();
+        if (!$entorno) {
+            return response()->json(['message' => 'El entorno Moodle no existe.'], 404);
+        }
+        try {
+            $res = $moodle->syncEntorno($entorno);
+            $this->registrarBitacora($request, 'SINCRONIZAR_MOODLE', "{$entorno->codigo}: {$res['cursos_sinc']} cursos, {$res['total_estudiantes']} est., prom {$res['promedio_global']}");
+            return response()->json($res);
+        } catch (\Throwable $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+    }
+
+    public function syncMoodleActivos(Request $request, MoodleSyncService $moodle)
+    {
+        $entornos = DB::table('entornos_moodle')
+            ->where('estado_conexion', 'ACTIVO')
+            ->whereNotNull('ws_token')
+            ->where('ws_token', '!=', '')
+            ->get();
+
+        if ($entornos->isEmpty()) {
+            return response()->json([
+                'message'      => 'No hay entornos Moodle activos con Token Web Service (wstoken) configurado. Configúralo en Entornos Moodle (CU2).',
+                'sincronizados'=> 0,
+                'resultados'   => [],
+            ]);
+        }
+
+        $resultados = [];
+        $errores = [];
+        foreach ($entornos as $ent) {
+            try {
+                $resultados[] = $moodle->syncEntorno($ent);
+            } catch (\Throwable $e) {
+                $errores[] = "{$ent->codigo}: {$e->getMessage()}";
+            }
+        }
+
+        $this->registrarBitacora($request, 'SYNC_MOODLE_LIVE', count($resultados) . ' entorno(s) sincronizados en tiempo real');
+
+        return response()->json([
+            'message'         => count($resultados) > 0
+                ? 'Sincronización en vivo completada (' . count($resultados) . ' entorno(s) Moodle).'
+                : ('No se pudo sincronizar: ' . implode(' | ', $errores)),
+            'sincronizados'   => count($resultados),
+            'errores'         => $errores,
+            'resultados'      => $resultados,
+            'sincronizado_en' => now()->format('H:i:s'),
+        ], count($resultados) > 0 ? 200 : 422);
     }
 
     // ===================== CU3: APERTURA E INFRAESTRUCTURA =====================

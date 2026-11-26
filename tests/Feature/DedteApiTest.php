@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use Database\Seeders\DedteSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
 class DedteApiTest extends TestCase
@@ -129,5 +130,84 @@ class DedteApiTest extends TestCase
         $this->withHeader('Authorization', "Bearer {$adminToken}")
             ->deleteJson("/api/admin/roles/{$rolId}")
             ->assertStatus(200);
+    }
+
+    public function test_sincronizacion_moodle_rest_en_tiempo_real(): void
+    {
+        $adminToken = $this->postJson('/api/auth/login', [
+            'email'    => 'admin@dedte.uagrm.edu.bo',
+            'password' => '12345678',
+        ])->json('token');
+
+        $entRes = $this->withHeader('Authorization', "Bearer {$adminToken}")
+            ->postJson('/api/entornos', [
+                'codigo'          => 'MOODLE-LAB',
+                'nombre'          => 'Moodle 5.1.7+ Laboratorio Cloud',
+                'tipo'            => 'VIRTUAL',
+                'url_base'        => 'https://moodle-test.uagrm.edu.bo',
+                'ws_token'        => 'tokentest1234567890abcdef',
+                'version_moodle'  => '5.1',
+                'estado_conexion' => 'ACTIVO',
+            ]);
+        $entRes->assertStatus(201);
+        $entId = $entRes->json('id');
+
+        $now = time();
+        $notaEst2 = 45; // Inicialmente en 2da instancia; luego subirá a 88
+
+        Http::fake(function ($request) use ($now, &$notaEst2) {
+            $fn = $request['wsfunction'] ?? '';
+            if ($fn === 'core_webservice_get_site_info') {
+                return Http::response([
+                    'sitename'  => 'Moodle Prueba UAGRM',
+                    'release'   => '5.1.7+ (Build: 20260928)',
+                    'username'  => 'admin',
+                    'fullname'  => 'Admin Moodle',
+                    'functions' => [['name' => 'core_course_get_courses']],
+                ]);
+            }
+            if ($fn === 'core_course_get_courses') {
+                return Http::response([
+                    ['id' => 1, 'shortname' => 'SITE', 'fullname' => 'Portada'],
+                    ['id' => 10, 'shortname' => 'INF513-SA', 'fullname' => 'Tecnología Web', 'format' => 'tiles'],
+                ]);
+            }
+            if ($fn === 'core_enrol_get_enrolled_users') {
+                return Http::response([
+                    ['id' => 2, 'username' => 'ebalcazar', 'fullname' => 'Ing. Evans Balcazar', 'roles' => [['shortname' => 'editingteacher']]],
+                    ['id' => 101, 'username' => 'est1', 'fullname' => 'Julio Quispe', 'lastaccess' => $now - 3600, 'roles' => [['shortname' => 'student']]],
+                    ['id' => 102, 'username' => 'est2', 'fullname' => 'Kelly Duran', 'lastaccess' => $now - 7200, 'roles' => [['shortname' => 'student']]],
+                    ['id' => 103, 'username' => 'est3', 'fullname' => 'Carlos Perez', 'lastaccess' => $now - (25 * 86400), 'roles' => [['shortname' => 'student']]],
+                ]);
+            }
+            if ($fn === 'gradereport_user_get_grade_items') {
+                return Http::response([
+                    'usergrades' => [
+                        ['userid' => 101, 'gradeitems' => [['itemtype' => 'course', 'graderaw' => 85, 'grademax' => 100]]],
+                        ['userid' => 102, 'gradeitems' => [['itemtype' => 'course', 'graderaw' => $notaEst2, 'grademax' => 100]]],
+                        ['userid' => 103, 'gradeitems' => [['itemtype' => 'course', 'graderaw' => 30, 'grademax' => 100]]],
+                    ],
+                ]);
+            }
+            return Http::response([], 404);
+        });
+
+        // 1ra sincronización: 1 aprobado (85), 2 reprobados (45, 30) -> prom 53.33
+        $sync1 = $this->withHeader('Authorization', "Bearer {$adminToken}")
+            ->postJson("/api/entornos/{$entId}/sync-moodle");
+        $sync1->assertStatus(200)
+            ->assertJsonPath('cursos_sinc', 1)
+            ->assertJsonPath('total_estudiantes', 3)
+            ->assertJsonPath('total_aprobados', 1)
+            ->assertJsonPath('total_reprobados', 2);
+
+        // Docente califica en vivo en Moodle: est2 sube de 45 a 88 -> 2da sincronización refleja el cambio al instante
+        $notaEst2 = 88;
+        $sync2 = $this->withHeader('Authorization', "Bearer {$adminToken}")
+            ->postJson('/api/sync-moodle-activos');
+        $sync2->assertStatus(200)
+            ->assertJsonPath('sincronizados', 1)
+            ->assertJsonPath('resultados.0.total_aprobados', 2)
+            ->assertJsonPath('resultados.0.total_reprobados', 1);
     }
 }
