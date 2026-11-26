@@ -290,13 +290,30 @@ class MoodleSyncService
                     ->first();
             }
 
+            // Inferir Facultad y Carrera UAGRM según sigla si es un aula nueva
+            $facDefault = 'FICCT';
+            $carDefault = '187-3 Ingeniería Informática (FICCT)';
+            if (preg_match('/^(CPA|ECO|MAT100)/', $sigla)) {
+                $facDefault = 'FCCASGCF';
+                $carDefault = '105-5 Contaduría Pública (FCCASGCF)';
+            } elseif (preg_match('/^(DER)/', $sigla)) {
+                $facDefault = 'FCJPSRRI';
+                $carDefault = '157-1 Derecho (FCJPSRRI)';
+            } elseif (preg_match('/^(TSO)/', $sigla)) {
+                $facDefault = 'FCJPSRRI';
+                $carDefault = '159-2 Trabajo Social (FCJPSRRI)';
+            } elseif (preg_match('/^(SIS)/', $sigla)) {
+                $facDefault = 'FICCT';
+                $carDefault = '187-4 Ingeniería en Sistemas (FICCT)';
+            }
+
             $aulaPayload = [
                 'entorno_id'         => $entorno->id,
                 'moodle_course_id'   => $courseId,
                 'gestion'            => $gestion,
-                'facultad'           => $aula->facultad ?? 'FICCT',
-                'carrera'            => $aula->carrera ?? 'Ingeniería en Sistemas',
-                'nivel'              => $aula->nivel ?? 5,
+                'facultad'           => $aula->facultad ?? $facDefault,
+                'carrera'            => $aula->carrera ?? $carDefault,
+                'nivel'              => $aula->nivel ?? 1,
                 'sigla'              => $sigla,
                 'grupo'              => $grupo,
                 'materia'            => mb_substr($fullname, 0, 150),

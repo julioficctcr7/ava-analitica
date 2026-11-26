@@ -86,20 +86,20 @@ export function DashboardView() {
         cargar(next);
     };
 
-    const exportarCSV = () => {
+    const [exporting, setExporting] = useState(false);
+
+    const exportarExcel = async () => {
         if (!data?.materias?.length) return;
-        const headers = ['SIGLA', 'GRUPO', 'MATERIA', 'FACULTAD', 'CARRERA', 'NIVEL', 'INSCRITOS', 'APROBADOS', 'REPROBADOS', '2DA_INSTANCIA', 'DESERCION', 'PROMEDIO', 'SEMAFORO'];
-        const rows = data.materias.map((m) => [
-            m.sigla, m.grupo, `"${m.materia}"`, m.facultad, `"${m.carrera}"`, m.nivel,
-            m.inscritos, m.aprobados, m.reprobados, m.segunda_instancia, m.retiros, m.promedio_notas, m.semaforo,
-        ].join(','));
-        const blob = new Blob(['\uFEFF' + [headers.join(','), ...rows].join('\n')], { type: 'text/csv;charset=utf-8;' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = 'DEDTE_Analitica_Academica_Grupo11SA.csv';
-        a.click();
-        URL.revokeObjectURL(url);
+        setExporting(true);
+        try {
+            const { exportarReporteExcel } = await import('../utils/exportExcel');
+            await exportarReporteExcel(data, filtros);
+            setSyncBanner({ tipo: 'ok', texto: 'Reporte ejecutivo Excel (.xlsx) generado con 3 hojas, fórmulas y semáforos.' });
+        } catch (err) {
+            setSyncBanner({ tipo: 'error', texto: 'No se pudo generar el Excel: ' + (err?.message || 'error inesperado') });
+        } finally {
+            setExporting(false);
+        }
     };
 
     if (error) return <div className="themed-card p-6 text-red-600">{error}</div>;
@@ -153,8 +153,8 @@ export function DashboardView() {
                         >
                             {liveMode ? '● Tiempo Real ON (15s)' : '○ Tiempo Real OFF'}
                         </button>
-                        <button onClick={exportarCSV} className="px-3 py-1 rounded-lg text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer">
-                            Exportar Excel (CSV)
+                        <button onClick={exportarExcel} disabled={exporting} className="px-3 py-1 rounded-lg text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer">
+                            {exporting ? 'Generando Excel...' : 'Exportar Excel (.xlsx)'}
                         </button>
                         <button onClick={() => window.print()} className="px-3 py-1 rounded-lg text-xs font-bold bg-slate-700 text-white hover:bg-slate-800 cursor-pointer">
                             Imprimir / PDF
@@ -1191,14 +1191,30 @@ export function HistoricosView() {
 // ===================== CU8: REPORTES Y ESTADÍSTICAS =====================
 export function ReportesView() {
     const [data, setData] = useState(null);
+    const [exporting, setExporting] = useState(false);
     useEffect(() => { api.get('/dashboard').then((r) => setData(r.data)); }, []);
     if (!data) return <div className="themed-card p-6">Generando reportes...</div>;
 
+    const descargarExcel = async () => {
+        setExporting(true);
+        try {
+            const { exportarReporteExcel } = await import('../utils/exportExcel');
+            await exportarReporteExcel(data, {});
+        } finally {
+            setExporting(false);
+        }
+    };
+
     return (
         <div className="space-y-5">
-            <div className="flex justify-between items-center">
+            <div className="flex flex-wrap justify-between items-center gap-2">
                 <h1 className="text-2xl font-extrabold">Reportes y Estadísticas Institucionales (CU8)</h1>
-                <button onClick={() => window.print()} className="btn-primary px-4 py-2 text-sm font-bold cursor-pointer">Imprimir / Exportar PDF</button>
+                <div className="flex gap-2">
+                    <button onClick={descargarExcel} disabled={exporting} className="px-4 py-2 rounded-lg text-sm font-bold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer">
+                        {exporting ? 'Generando Excel...' : 'Exportar Excel Profesional (.xlsx)'}
+                    </button>
+                    <button onClick={() => window.print()} className="btn-primary px-4 py-2 text-sm font-bold cursor-pointer">Imprimir / Exportar PDF</button>
+                </div>
             </div>
 
             <div className="themed-card p-5">
