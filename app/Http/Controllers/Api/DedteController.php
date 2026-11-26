@@ -7,9 +7,40 @@ use App\Services\MoodleSyncService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Validation\ValidationException;
 
 class DedteController extends Controller
 {
+    private function tienePermiso(Request $request, string $permiso): bool
+    {
+        return in_array($permiso, $request->attributes->get('auth_permisos', []), true);
+    }
+
+    /** El rol DOCENTE solo consulta las aulas que tiene asignadas (aulas_apertura.docente_id). */
+    private function esDocente(Request $request): bool
+    {
+        return ($request->attributes->get('auth_user')?->rol_codigo) === 'DOCENTE';
+    }
+
+    private function alcanceDocente($query, Request $request, string $aliasAula = 'a')
+    {
+        if ($this->esDocente($request)) {
+            $query->where("{$aliasAula}.docente_id", $request->attributes->get('auth_user')->id);
+        }
+        return $query;
+    }
+
+    /** Ultimo corte de monitoreo y ultima evaluacion de riesgo por aula (evita filas duplicadas). */
+    private function ultimoPorAula(string $tabla)
+    {
+        return DB::table($tabla)->selectRaw('MAX(id) as id, aula_id')->groupBy('aula_id');
+    }
+
+    private function escaparLike(string $texto): string
+    {
+        return str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $texto);
+    }
+
     private function registrarBitacora(Request $request, string $accion, string $detalle = ''): void
     {
         $u = $request->attributes->get('auth_user');
@@ -76,37 +107,66 @@ class DedteController extends Controller
             return response()->json(['resultados' => []]);
         }
 
-        $like = '%' . strtolower($q) . '%';
+        // Los comodines % y _ escritos por el usuario se buscan como texto literal
+        $like = '%' . $this->escaparLike(mb_strtolower($q)) . '%';
         $resultados = [];
 
-        $aulas = DB::table('aulas_apertura')
-            ->whereRaw('LOWER(sigla) LIKE ? OR LOWER(materia) LIKE ? OR LOWER(docente_nombre) LIKE ? OR LOWER(facultad) LIKE ?', [$like, $like, $like, $like])
-            ->limit(5)->get();
-        foreach ($aulas as $a) {
-            $resultados[] = ['tipo' => 'Aula (CU3)', 'titulo' => "{$a->sigla}-{$a->grupo} · {$a->materia}", 'subtitulo' => "{$a->facultad} · {$a->docente_nombre}", 'ruta' => '/apertura'];
+        // Cada grupo de resultados solo se devuelve si el rol tiene permiso sobre ese módulo
+        // (antes cualquier usuario autenticado veía nombres, correos y CI de los usuarios).
+        if ($this->tienePermiso($request, 'apertura.ver')) {
+            $aulas = DB::table('aulas_apertura as a')
+                ->where(function ($w) use ($like) {
+                    $w->whereRaw("LOWER(a.sigla) LIKE ? ESCAPE '\\'", [$like])
+                      ->orWhereRaw("LOWER(a.materia) LIKE ? ESCAPE '\\'", [$like])
+                      ->orWhereRaw("LOWER(a.docente_nombre) LIKE ? ESCAPE '\\'", [$like])
+                      ->orWhereRaw("LOWER(a.facultad) LIKE ? ESCAPE '\\'", [$like]);
+                });
+            $aulas = $this->alcanceDocente($aulas, $request)->limit(5)->get();
+            foreach ($aulas as $a) {
+                $resultados[] = ['tipo' => 'Aula (CU3)', 'titulo' => "{$a->sigla}-{$a->grupo} · {$a->materia}", 'subtitulo' => "{$a->facultad} · {$a->docente_nombre}", 'ruta' => '/apertura'];
+            }
         }
 
-        $entornos = DB::table('entornos_moodle')
-            ->whereRaw('LOWER(codigo) LIKE ? OR LOWER(nombre) LIKE ? OR LOWER(tipo) LIKE ?', [$like, $like, $like])
-            ->limit(4)->get();
-        foreach ($entornos as $e) {
-            $resultados[] = ['tipo' => 'Entorno Moodle (CU2)', 'titulo' => "{$e->codigo} · {$e->nombre}", 'subtitulo' => "{$e->tipo} · {$e->estado_conexion}", 'ruta' => '/entornos'];
+        if ($this->tienePermiso($request, 'entornos.ver')) {
+            $entornos = DB::table('entornos_moodle')
+                ->where(function ($w) use ($like) {
+                    $w->whereRaw("LOWER(codigo) LIKE ? ESCAPE '\\'", [$like])
+                      ->orWhereRaw("LOWER(nombre) LIKE ? ESCAPE '\\'", [$like])
+                      ->orWhereRaw("LOWER(tipo) LIKE ? ESCAPE '\\'", [$like]);
+                })
+                ->limit(4)->get();
+            foreach ($entornos as $e) {
+                $resultados[] = ['tipo' => 'Entorno Moodle (CU2)', 'titulo' => "{$e->codigo} · {$e->nombre}", 'subtitulo' => "{$e->tipo} · {$e->estado_conexion}", 'ruta' => '/entornos'];
+            }
         }
 
-        $usuarios = DB::table('usuarios_dedte')
-            ->whereRaw('LOWER(nombre) LIKE ? OR LOWER(apellido) LIKE ? OR LOWER(email) LIKE ? OR LOWER(ci) LIKE ?', [$like, $like, $like, $like])
-            ->limit(4)->get();
-        foreach ($usuarios as $u) {
-            $resultados[] = ['tipo' => 'Usuario (CU1)', 'titulo' => "{$u->nombre} {$u->apellido}", 'subtitulo' => $u->email, 'ruta' => '/admin'];
+        if ($this->tienePermiso($request, 'admin.gestionar')) {
+            $usuarios = DB::table('usuarios_dedte')
+                ->where(function ($w) use ($like) {
+                    $w->whereRaw("LOWER(nombre) LIKE ? ESCAPE '\\'", [$like])
+                      ->orWhereRaw("LOWER(apellido) LIKE ? ESCAPE '\\'", [$like])
+                      ->orWhereRaw("LOWER(email) LIKE ? ESCAPE '\\'", [$like])
+                      ->orWhereRaw("LOWER(ci) LIKE ? ESCAPE '\\'", [$like]);
+                })
+                ->limit(4)->get();
+            foreach ($usuarios as $u) {
+                $resultados[] = ['tipo' => 'Usuario (CU1)', 'titulo' => "{$u->nombre} {$u->apellido}", 'subtitulo' => $u->email, 'ruta' => '/admin'];
+            }
         }
 
-        $riesgos = DB::table('evaluacion_riesgo as r')
-            ->join('aulas_apertura as a', 'a.id', '=', 'r.aula_id')
-            ->select('r.*', 'a.sigla', 'a.grupo', 'a.materia')
-            ->whereRaw('LOWER(r.semaforo) LIKE ? OR LOWER(r.observacion) LIKE ? OR LOWER(a.sigla) LIKE ?', [$like, $like, $like])
-            ->limit(4)->get();
-        foreach ($riesgos as $r) {
-            $resultados[] = ['tipo' => 'Riesgo (CU5)', 'titulo' => "{$r->sigla}-{$r->grupo} · Semáforo {$r->semaforo}", 'subtitulo' => "Deserción: {$r->tasa_desercion}%", 'ruta' => '/riesgo'];
+        if ($this->tienePermiso($request, 'riesgo.ver')) {
+            $riesgos = DB::table('evaluacion_riesgo as r')
+                ->join('aulas_apertura as a', 'a.id', '=', 'r.aula_id')
+                ->select('r.*', 'a.sigla', 'a.grupo', 'a.materia')
+                ->where(function ($w) use ($like) {
+                    $w->whereRaw("LOWER(r.semaforo) LIKE ? ESCAPE '\\'", [$like])
+                      ->orWhereRaw("LOWER(r.observacion) LIKE ? ESCAPE '\\'", [$like])
+                      ->orWhereRaw("LOWER(a.sigla) LIKE ? ESCAPE '\\'", [$like]);
+                });
+            $riesgos = $this->alcanceDocente($riesgos, $request)->limit(4)->get();
+            foreach ($riesgos as $r) {
+                $resultados[] = ['tipo' => 'Riesgo (CU5)', 'titulo' => "{$r->sigla}-{$r->grupo} · Semáforo {$r->semaforo}", 'subtitulo' => "Deserción: {$r->tasa_desercion}%", 'ruta' => '/riesgo'];
+            }
         }
 
         return response()->json(['resultados' => $resultados]);
@@ -121,10 +181,14 @@ class DedteController extends Controller
         $nivel     = $request->query('nivel');
         $entornoId = $request->query('entorno_id');
 
+        // Solo el ÚLTIMO corte de monitoreo y la ÚLTIMA evaluación de riesgo de cada aula:
+        // con varios cortes por aula, el JOIN directo duplicaba filas e inflaba los KPIs.
         $base = DB::table('aulas_apertura as a')
             ->join('entornos_moodle as e', 'e.id', '=', 'a.entorno_id')
-            ->leftJoin('monitoreo_academico as m', 'm.aula_id', '=', 'a.id')
-            ->leftJoin('evaluacion_riesgo as r', 'r.aula_id', '=', 'a.id')
+            ->leftJoinSub($this->ultimoPorAula('monitoreo_academico'), 'um', 'um.aula_id', '=', 'a.id')
+            ->leftJoin('monitoreo_academico as m', 'm.id', '=', 'um.id')
+            ->leftJoinSub($this->ultimoPorAula('evaluacion_riesgo'), 'ur', 'ur.aula_id', '=', 'a.id')
+            ->leftJoin('evaluacion_riesgo as r', 'r.id', '=', 'ur.id')
             ->select(
                 'a.id', 'a.entorno_id', 'e.codigo as entorno_codigo', 'e.nombre as entorno_nombre',
                 'a.gestion', 'a.facultad', 'a.carrera', 'a.nivel', 'a.sigla', 'a.grupo', 'a.materia',
@@ -163,6 +227,7 @@ class DedteController extends Controller
         if ($entornoId && $entornoId !== 'TODOS') {
             $base->where('a.entorno_id', (int) $entornoId);
         }
+        $this->alcanceDocente($base, $request);
 
         $materias = $base->orderBy('a.carrera')->orderBy('a.sigla')->orderBy('a.grupo')->get();
 
@@ -211,7 +276,10 @@ class DedteController extends Controller
             'semaforo_verde'    => $materias->where('semaforo', 'VERDE')->count(),
             'semaforo_amarillo' => $materias->where('semaforo', 'AMARILLO')->count(),
             'semaforo_rojo'     => $materias->where('semaforo', 'ROJO')->count(),
-            'total_pagos_bs'    => round((float) DB::table('pagos_transacciones')->where('estado', 'PAGADO')->sum('monto'), 2),
+            'total_pagos_bs'    => round((float) DB::table('pagos_transacciones')
+                ->where('estado', 'PAGADO')
+                ->when($this->esDocente($request), fn ($q) => $q->where('usuario_id', $request->attributes->get('auth_user')->id))
+                ->sum('monto'), 2),
         ];
 
         // Radar Pentagonal 360° (Diagnóstico en Vivo vs Ideal ICU 053/2023)
@@ -269,9 +337,16 @@ class DedteController extends Controller
             ];
         })->values();
 
+        $docenteId = $this->esDocente($request) ? $request->attributes->get('auth_user')->id : null;
         $porEntorno = DB::table('entornos_moodle as e')
-            ->leftJoin('aulas_apertura as a', 'a.entorno_id', '=', 'e.id')
-            ->leftJoin('monitoreo_academico as m', 'm.aula_id', '=', 'a.id')
+            ->leftJoin('aulas_apertura as a', function ($j) use ($docenteId) {
+                $j->on('a.entorno_id', '=', 'e.id');
+                if ($docenteId) {
+                    $j->where('a.docente_id', '=', $docenteId);
+                }
+            })
+            ->leftJoinSub($this->ultimoPorAula('monitoreo_academico'), 'um', 'um.aula_id', '=', 'a.id')
+            ->leftJoin('monitoreo_academico as m', 'm.id', '=', 'um.id')
             ->select(
                 'e.codigo', 'e.nombre', 'e.tipo', 'e.estado_conexion',
                 DB::raw('COUNT(DISTINCT a.id) as aulas'),
@@ -463,18 +538,45 @@ class DedteController extends Controller
     }
 
     // ===================== CU3: APERTURA E INFRAESTRUCTURA =====================
-    public function aperturaIndex()
+    public function aperturaIndex(Request $request)
     {
-        $rows = DB::table('aulas_apertura as a')
+        $q = DB::table('aulas_apertura as a')
             ->join('entornos_moodle as e', 'e.id', '=', 'a.entorno_id')
-            ->select('a.*', 'e.codigo as entorno_codigo', 'e.nombre as entorno_nombre')
-            ->orderByDesc('a.id')->get();
+            ->leftJoin('usuarios_dedte as d', 'd.id', '=', 'a.docente_id')
+            ->select('a.*', 'e.codigo as entorno_codigo', 'e.nombre as entorno_nombre',
+                DB::raw("CASE WHEN d.id IS NULL THEN NULL ELSE d.nombre || ' ' || d.apellido END as docente_cuenta"));
+        return response()->json($this->alcanceDocente($q, $request)->orderByDesc('a.id')->get());
+    }
+
+    /** Docentes activos con cuenta en el sistema (para asignar el responsable de un aula). */
+    public function docentesIndex()
+    {
+        $rows = DB::table('usuarios_dedte as u')
+            ->join('roles as r', 'r.id', '=', 'u.rol_id')
+            ->where('r.codigo', 'DOCENTE')
+            ->where('u.estado', 'ACTIVO')
+            ->select('u.id', 'u.ci', 'u.nombre', 'u.apellido', 'u.email')
+            ->orderBy('u.apellido')->get();
         return response()->json($rows);
+    }
+
+    /** Valida que docente_id (opcional) sea una cuenta activa con rol DOCENTE. */
+    private function validarDocenteId(?int $docenteId): void
+    {
+        if ($docenteId === null) {
+            return;
+        }
+        $ok = DB::table('usuarios_dedte as u')->join('roles as r', 'r.id', '=', 'u.rol_id')
+            ->where('u.id', $docenteId)->where('r.codigo', 'DOCENTE')->where('u.estado', 'ACTIVO')->exists();
+        if (!$ok) {
+            throw ValidationException::withMessages(['docente_id' => 'El docente asignado debe ser una cuenta activa con rol DOCENTE.']);
+        }
     }
 
     public function aperturaStore(Request $request)
     {
         $d = $request->validate([
+            'docente_id'      => ['nullable', 'integer'],
             'entorno_id'      => ['required', 'integer', 'exists:entornos_moodle,id'],
             'gestion'         => ['required', 'string', 'max:15'],
             'facultad'        => ['required', 'string', 'max:100'],
@@ -492,6 +594,7 @@ class DedteController extends Controller
             'materia.required'  => 'El nombre de la materia es obligatorio.',
             'estado_apertura.in'=> 'Estado inválido (APERTURADA, PENDIENTE, OBSERVADA o CERRADA).',
         ]);
+        $this->validarDocenteId(isset($d['docente_id']) ? (int) $d['docente_id'] : null);
 
         $id = DB::table('aulas_apertura')->insertGetId(array_merge($d, [
             'facultad'       => strtoupper($d['facultad']),
@@ -511,6 +614,7 @@ class DedteController extends Controller
             return response()->json(['message' => 'El aula seleccionada no existe.'], 404);
         }
         $d = $request->validate([
+            'docente_id'      => ['nullable', 'integer'],
             'entorno_id'      => ['required', 'integer', 'exists:entornos_moodle,id'],
             'gestion'         => ['required', 'string', 'max:15'],
             'facultad'        => ['required', 'string', 'max:100'],
@@ -525,6 +629,7 @@ class DedteController extends Controller
         ], [
             'estado_apertura.in' => 'Estado inválido (APERTURADA, PENDIENTE, OBSERVADA o CERRADA).',
         ]);
+        $this->validarDocenteId(isset($d['docente_id']) ? (int) $d['docente_id'] : null);
 
         DB::table('aulas_apertura')->where('id', $id)->update(array_merge($d, [
             'facultad'   => strtoupper($d['facultad']),
@@ -547,13 +652,22 @@ class DedteController extends Controller
     }
 
     // ===================== CU4: MONITOREO ACADÉMICO =====================
-    public function monitoreoIndex()
+    public function monitoreoIndex(Request $request)
     {
-        $rows = DB::table('monitoreo_academico as m')
+        $q = DB::table('monitoreo_academico as m')
             ->join('aulas_apertura as a', 'a.id', '=', 'm.aula_id')
-            ->select('m.*', 'a.sigla', 'a.grupo', 'a.materia', 'a.facultad')
-            ->orderByDesc('m.id')->get();
-        return response()->json($rows);
+            ->select('m.*', 'a.sigla', 'a.grupo', 'a.materia', 'a.facultad');
+        return response()->json($this->alcanceDocente($q, $request)->orderByDesc('m.id')->get());
+    }
+
+    /** Aprobados + reprobados no pueden superar a los inscritos del corte. */
+    private function validarRendimiento(array $d): void
+    {
+        if (((int) $d['aprobados'] + (int) $d['reprobados']) > (int) $d['inscritos']) {
+            throw ValidationException::withMessages([
+                'aprobados' => 'La suma de aprobados y reprobados no puede superar a los inscritos.',
+            ]);
+        }
     }
 
     public function monitoreoStore(Request $request)
@@ -570,6 +684,7 @@ class DedteController extends Controller
             'activos.lte'        => 'Los estudiantes activos no pueden superar a los inscritos.',
             'promedio_notas.max' => 'El promedio no puede superar 100 puntos.',
         ]);
+        $this->validarRendimiento($d);
 
         $capacidad = (float) (DB::table('parametros_sistema')->where('clave', 'CAPACIDAD_ESTANDAR_AULA')->value('valor') ?? 50);
         $densidad = $capacidad > 0 ? round(($d['inscritos'] * 100) / $capacidad, 2) : 0;
@@ -600,6 +715,7 @@ class DedteController extends Controller
             'activos.lte'        => 'Los estudiantes activos no pueden superar a los inscritos.',
             'promedio_notas.max' => 'El promedio no puede superar 100 puntos.',
         ]);
+        $this->validarRendimiento($d);
 
         $capacidad = (float) (DB::table('parametros_sistema')->where('clave', 'CAPACIDAD_ESTANDAR_AULA')->value('valor') ?? 50);
         $densidad = $capacidad > 0 ? round(($d['inscritos'] * 100) / $capacidad, 2) : 0;
@@ -623,13 +739,12 @@ class DedteController extends Controller
     }
 
     // ===================== CU5: DESERCIÓN Y SEMÁFOROS =====================
-    public function riesgoIndex()
+    public function riesgoIndex(Request $request)
     {
-        $rows = DB::table('evaluacion_riesgo as r')
+        $q = DB::table('evaluacion_riesgo as r')
             ->join('aulas_apertura as a', 'a.id', '=', 'r.aula_id')
-            ->select('r.*', 'a.sigla', 'a.grupo', 'a.materia', 'a.facultad')
-            ->orderByDesc('r.tasa_desercion')->get();
-        return response()->json($rows);
+            ->select('r.*', 'a.sigla', 'a.grupo', 'a.materia', 'a.facultad');
+        return response()->json($this->alcanceDocente($q, $request)->orderByDesc('r.tasa_desercion')->get());
     }
 
     public function riesgoStore(Request $request)
@@ -638,11 +753,12 @@ class DedteController extends Controller
             'aula_id'         => ['required', 'integer', 'exists:aulas_apertura,id'],
             'total_inscritos' => ['required', 'integer', 'min:1'],
             'retiros'         => ['required', 'integer', 'min:0', 'lte:total_inscritos'],
-            'en_mora'         => ['required', 'integer', 'min:0'],
+            'en_mora'         => ['required', 'integer', 'min:0', 'lte:total_inscritos'],
             'observacion'     => ['nullable', 'string', 'max:255'],
         ], [
             'total_inscritos.min' => 'El total de inscritos debe ser mayor a 0.',
             'retiros.lte'         => 'Los retiros no pueden superar al total de inscritos.',
+            'en_mora.lte'         => 'Los estudiantes en mora no pueden superar al total de inscritos.',
         ]);
 
         $tasa = round(($d['retiros'] * 100) / $d['total_inscritos'], 2);
@@ -670,11 +786,12 @@ class DedteController extends Controller
             'aula_id'         => ['required', 'integer', 'exists:aulas_apertura,id'],
             'total_inscritos' => ['required', 'integer', 'min:1'],
             'retiros'         => ['required', 'integer', 'min:0', 'lte:total_inscritos'],
-            'en_mora'         => ['required', 'integer', 'min:0'],
+            'en_mora'         => ['required', 'integer', 'min:0', 'lte:total_inscritos'],
             'observacion'     => ['nullable', 'string', 'max:255'],
         ], [
             'total_inscritos.min' => 'El total de inscritos debe ser mayor a 0.',
             'retiros.lte'         => 'Los retiros no pueden superar al total de inscritos.',
+            'en_mora.lte'         => 'Los estudiantes en mora no pueden superar al total de inscritos.',
         ]);
 
         $tasa = round(($d['retiros'] * 100) / $d['total_inscritos'], 2);
@@ -758,7 +875,10 @@ class DedteController extends Controller
             $r->usuarios_count = DB::table('usuarios_dedte')->where('rol_id', $r->id)->count();
             return $r;
         });
-        $parametros = DB::table('parametros_sistema')->orderBy('id')->get();
+        $parametros = DB::table('parametros_sistema as p')
+            ->leftJoin('usuarios_dedte as u', 'u.id', '=', 'p.actualizado_por')
+            ->select('p.*', DB::raw("CASE WHEN u.id IS NULL THEN NULL ELSE u.nombre || ' ' || u.apellido END as actualizado_por_nombre"))
+            ->orderBy('p.id')->get();
         return response()->json([
             'usuarios'   => $usuarios,
             'roles'      => $roles,
@@ -767,8 +887,30 @@ class DedteController extends Controller
         ]);
     }
 
+    /** Cantidad de cuentas ADMIN activas (nunca debe llegar a cero). */
+    private function adminsActivos(): int
+    {
+        return DB::table('usuarios_dedte as u')->join('roles as r', 'r.id', '=', 'u.rol_id')
+            ->where('r.codigo', 'ADMIN')->where('u.estado', 'ACTIVO')->count();
+    }
+
+    private function esAdminActivo(int $usuarioId): bool
+    {
+        return DB::table('usuarios_dedte as u')->join('roles as r', 'r.id', '=', 'u.rol_id')
+            ->where('u.id', $usuarioId)->where('r.codigo', 'ADMIN')->where('u.estado', 'ACTIVO')->exists();
+    }
+
+    /** El correo se guarda en minúsculas: se normaliza ANTES de validar unicidad. */
+    private function normalizarEmail(Request $request): void
+    {
+        if ($request->has('email')) {
+            $request->merge(['email' => strtolower(trim((string) $request->input('email')))]);
+        }
+    }
+
     public function usuarioStore(Request $request)
     {
+        $this->normalizarEmail($request);
         $d = $request->validate([
             'ci'       => ['required', 'string', 'max:20', 'unique:usuarios_dedte,ci'],
             'nombre'   => ['required', 'string', 'max:100'],
@@ -805,6 +947,7 @@ class DedteController extends Controller
         if (!DB::table('usuarios_dedte')->where('id', $id)->exists()) {
             return response()->json(['message' => 'El usuario seleccionado no existe.'], 404);
         }
+        $this->normalizarEmail($request);
         $d = $request->validate([
             'ci'       => ['required', 'string', 'max:20', "unique:usuarios_dedte,ci,{$id}"],
             'nombre'   => ['required', 'string', 'max:100'],
@@ -822,11 +965,24 @@ class DedteController extends Controller
             'estado.in'     => 'El estado debe ser ACTIVO o INACTIVO.',
         ]);
 
+        $actual = $request->attributes->get('auth_user');
+        $rolAdminId = (int) DB::table('roles')->where('codigo', 'ADMIN')->value('id');
+        $dejaDeSerAdmin = (int) $d['rol_id'] !== $rolAdminId || $d['estado'] !== 'ACTIVO';
+
+        // Un administrador no puede quitarse a sí mismo el rol ni desactivarse (evita quedar fuera del sistema)
+        if ((int) $actual->id === $id && ((int) $d['rol_id'] !== (int) $actual->rol_id || $d['estado'] !== 'ACTIVO')) {
+            return response()->json(['message' => 'No puede cambiar su propio rol ni desactivar su propia cuenta.'], 422);
+        }
+        // Siempre debe quedar al menos un ADMIN activo
+        if ($dejaDeSerAdmin && $this->esAdminActivo($id) && $this->adminsActivos() <= 1) {
+            return response()->json(['message' => 'No se puede quitar el rol ADMIN ni desactivar al último administrador activo.'], 422);
+        }
+
         $payload = [
             'ci'         => $d['ci'],
             'nombre'     => $d['nombre'],
             'apellido'   => $d['apellido'],
-            'email'      => strtolower($d['email']),
+            'email'      => $d['email'],
             'rol_id'     => $d['rol_id'],
             'telefono'   => $d['telefono'] ?? null,
             'estado'     => $d['estado'],
@@ -836,6 +992,12 @@ class DedteController extends Controller
             $payload['password'] = Hash::make($d['password']);
         }
         DB::table('usuarios_dedte')->where('id', $id)->update($payload);
+
+        // Cuenta desactivada o contraseña cambiada: se cierran sus sesiones abiertas
+        if ($d['estado'] !== 'ACTIVO' || !empty($d['password'])) {
+            $tokenActual = hash('sha256', trim(substr((string) $request->header('Authorization', ''), 7)));
+            DB::table('api_tokens')->where('usuario_id', $id)->where('token_hash', '!=', $tokenActual)->delete();
+        }
         $this->registrarBitacora($request, 'ACTUALIZAR_USUARIO', "Usuario #{$id} ({$d['email']}) → Rol #{$d['rol_id']} ({$d['estado']})");
         return response()->json(['message' => 'Usuario actualizado correctamente.']);
     }
@@ -848,6 +1010,13 @@ class DedteController extends Controller
         }
         if (!DB::table('usuarios_dedte')->where('id', $id)->exists()) {
             return response()->json(['message' => 'El usuario seleccionado no existe.'], 404);
+        }
+        if ($this->esAdminActivo($id) && $this->adminsActivos() <= 1) {
+            return response()->json(['message' => 'No se puede eliminar al último administrador activo.'], 422);
+        }
+        // Los pagos son registros financieros: borrar al usuario los eliminaría en cascada
+        if (DB::table('pagos_transacciones')->where('usuario_id', $id)->exists()) {
+            return response()->json(['message' => 'El usuario tiene pagos registrados. Desactive la cuenta en lugar de eliminarla.'], 422);
         }
         DB::table('api_tokens')->where('usuario_id', $id)->delete();
         DB::table('usuarios_dedte')->where('id', $id)->delete();
@@ -869,17 +1038,20 @@ class DedteController extends Controller
             'nombre.required' => 'El nombre del rol es obligatorio.',
         ]);
 
-        $rolId = DB::table('roles')->insertGetId([
-            'codigo'      => strtoupper(preg_replace('/\s+/', '_', trim($d['codigo']))),
-            'nombre'      => $d['nombre'],
-            'descripcion' => $d['descripcion'] ?? null,
-            'created_at'  => now(),
-            'updated_at'  => now(),
-        ]);
-
-        foreach (array_unique($d['permiso_ids'] ?? []) as $pid) {
-            DB::table('rol_permiso')->insert(['rol_id' => $rolId, 'permiso_id' => $pid]);
-        }
+        // Rol y matriz de permisos se guardan juntos o no se guarda nada (transacción)
+        $rolId = DB::transaction(function () use ($d) {
+            $rolId = DB::table('roles')->insertGetId([
+                'codigo'      => strtoupper(preg_replace('/\s+/', '_', trim($d['codigo']))),
+                'nombre'      => $d['nombre'],
+                'descripcion' => $d['descripcion'] ?? null,
+                'created_at'  => now(),
+                'updated_at'  => now(),
+            ]);
+            foreach (array_unique($d['permiso_ids'] ?? []) as $pid) {
+                DB::table('rol_permiso')->insert(['rol_id' => $rolId, 'permiso_id' => $pid]);
+            }
+            return $rolId;
+        });
 
         $this->registrarBitacora($request, 'CREAR_ROL', "Rol #{$rolId} ({$d['codigo']})");
         return response()->json(['message' => 'Rol y permisos RBAC creados correctamente.', 'id' => $rolId], 201);
@@ -901,26 +1073,30 @@ class DedteController extends Controller
             'codigo.unique' => 'Ya existe otro rol con ese código.',
         ]);
 
-        $codigoFinal = $rol->codigo === 'ADMIN' ? 'ADMIN' : strtoupper(preg_replace('/\s+/', '_', trim($d['codigo'])));
-        DB::table('roles')->where('id', $id)->update([
-            'codigo'      => $codigoFinal,
-            'nombre'      => $d['nombre'],
-            'descripcion' => $d['descripcion'] ?? null,
-            'updated_at'  => now(),
-        ]);
+        // Los roles base del sistema conservan su código (el código lo usan los permisos y el alcance DOCENTE)
+        $rolesBase = ['ADMIN', 'DIRECTIVO', 'ANALISTA', 'DOCENTE'];
+        $codigoFinal = in_array($rol->codigo, $rolesBase, true) ? $rol->codigo : strtoupper(preg_replace('/\s+/', '_', trim($d['codigo'])));
 
-        $permIds = array_unique($d['permiso_ids'] ?? []);
+        $permIds = array_values(array_unique(array_map('intval', $d['permiso_ids'] ?? [])));
         if ($rol->codigo === 'ADMIN') {
             $adminPermId = DB::table('permisos')->where('codigo', 'admin.gestionar')->value('id');
-            if ($adminPermId && !in_array((int) $adminPermId, array_map('intval', $permIds), true)) {
+            if ($adminPermId && !in_array((int) $adminPermId, $permIds, true)) {
                 $permIds[] = (int) $adminPermId;
             }
         }
 
-        DB::table('rol_permiso')->where('rol_id', $id)->delete();
-        foreach ($permIds as $pid) {
-            DB::table('rol_permiso')->insert(['rol_id' => $id, 'permiso_id' => $pid]);
-        }
+        DB::transaction(function () use ($id, $d, $codigoFinal, $permIds) {
+            DB::table('roles')->where('id', $id)->update([
+                'codigo'      => $codigoFinal,
+                'nombre'      => $d['nombre'],
+                'descripcion' => $d['descripcion'] ?? null,
+                'updated_at'  => now(),
+            ]);
+            DB::table('rol_permiso')->where('rol_id', $id)->delete();
+            foreach ($permIds as $pid) {
+                DB::table('rol_permiso')->insert(['rol_id' => $id, 'permiso_id' => $pid]);
+            }
+        });
 
         $this->registrarBitacora($request, 'ACTUALIZAR_ROL', "Rol #{$id} ({$codigoFinal}) · " . count($permIds) . " permisos");
         return response()->json(['message' => 'Rol y matriz de permisos actualizados correctamente.']);
@@ -932,8 +1108,8 @@ class DedteController extends Controller
         if (!$rol) {
             return response()->json(['message' => 'El rol seleccionado no existe.'], 404);
         }
-        if ($rol->codigo === 'ADMIN') {
-            return response()->json(['message' => 'El rol ADMIN del sistema no puede ser eliminado.'], 422);
+        if (in_array($rol->codigo, ['ADMIN', 'DIRECTIVO', 'ANALISTA', 'DOCENTE'], true)) {
+            return response()->json(['message' => "El rol base {$rol->codigo} del sistema no puede ser eliminado."], 422);
         }
         if (DB::table('usuarios_dedte')->where('rol_id', $id)->exists()) {
             return response()->json(['message' => 'No se puede eliminar el rol porque tiene usuarios asignados. Reasígnalos primero.'], 422);
@@ -946,16 +1122,44 @@ class DedteController extends Controller
 
     public function parametroUpdate(Request $request, int $id)
     {
-        $d = $request->validate([
-            'valor' => ['required', 'string', 'max:120'],
-        ], [
+        $param = DB::table('parametros_sistema')->where('id', $id)->first();
+        if (!$param) {
+            return response()->json(['message' => 'El parámetro seleccionado no existe.'], 404);
+        }
+
+        // Cada parámetro se valida según su tipo: un umbral no numérico rompería el cálculo del semáforo (CU5)
+        $reglas = match ($param->clave) {
+            'UMBRAL_RIESGO_AMARILLO', 'UMBRAL_RIESGO_ROJO' => ['required', 'numeric', 'min:0', 'max:100'],
+            'CAPACIDAD_ESTANDAR_AULA'                      => ['required', 'integer', 'min:1', 'max:500'],
+            'GESTION_ACTUAL'                               => ['required', 'regex:/^\d{4}-[1-4]$/'],
+            default                                        => ['required', 'string', 'max:120'],
+        };
+        $d = $request->validate(['valor' => $reglas], [
             'valor.required' => 'El valor del parámetro es obligatorio.',
+            'valor.numeric'  => 'El umbral debe ser un número entre 0 y 100.',
+            'valor.min'      => 'El valor está por debajo del mínimo permitido.',
+            'valor.max'      => 'El valor supera el máximo permitido.',
+            'valor.integer'  => 'La capacidad estándar debe ser un número entero.',
+            'valor.regex'    => 'La gestión debe tener el formato AAAA-N (ejemplo: 2026-2).',
         ]);
+        $valor = trim((string) $d['valor']);
+
+        // Coherencia entre umbrales: AMARILLO siempre menor que ROJO
+        if (in_array($param->clave, ['UMBRAL_RIESGO_AMARILLO', 'UMBRAL_RIESGO_ROJO'], true)) {
+            $otro = $param->clave === 'UMBRAL_RIESGO_AMARILLO' ? 'UMBRAL_RIESGO_ROJO' : 'UMBRAL_RIESGO_AMARILLO';
+            $valorOtro = (float) DB::table('parametros_sistema')->where('clave', $otro)->value('valor');
+            $incoherente = $param->clave === 'UMBRAL_RIESGO_AMARILLO' ? (float) $valor >= $valorOtro : (float) $valor <= $valorOtro;
+            if ($valorOtro > 0 && $incoherente) {
+                return response()->json(['message' => 'El umbral AMARILLO debe ser menor que el umbral ROJO.'], 422);
+            }
+        }
 
         DB::table('parametros_sistema')->where('id', $id)->update([
-            'valor'      => $d['valor'],
-            'updated_at' => now(),
+            'valor'           => $valor,
+            'actualizado_por' => $request->attributes->get('auth_user')?->id,
+            'updated_at'      => now(),
         ]);
+        $d['valor'] = $valor;
         $this->registrarBitacora($request, 'ACTUALIZAR_PARAMETRO', "Parámetro #{$id} = {$d['valor']}");
         return response()->json(['message' => 'Parámetro actualizado correctamente.']);
     }

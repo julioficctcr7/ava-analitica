@@ -23,6 +23,12 @@ class ApiTokenAuth
             return response()->json(['message' => 'Sesión inválida o expirada. Inicie sesión nuevamente.'], 401);
         }
 
+        // El token tiene fecha de vencimiento (7 días desde el login): si ya venció, se elimina.
+        if ($tokenRow->expires_at !== null && now()->greaterThan($tokenRow->expires_at)) {
+            DB::table('api_tokens')->where('id', $tokenRow->id)->delete();
+            return response()->json(['message' => 'Su sesión expiró. Inicie sesión nuevamente.'], 401);
+        }
+
         $usuario = DB::table('usuarios_dedte as u')
             ->join('roles as r', 'r.id', '=', 'u.rol_id')
             ->select('u.*', 'r.codigo as rol_codigo', 'r.nombre as rol_nombre')

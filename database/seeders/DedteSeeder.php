@@ -210,6 +210,17 @@ class DedteSeeder extends Seeder
             }
         }
 
+        // 8b. Vincular cada aula con la cuenta del docente responsable (alcance del rol DOCENTE).
+        //     Se compara "Nombre PrimerApellido" de la cuenta con el docente registrado en el aula.
+        $docentes = DB::table('usuarios_dedte')->where('rol_id', $rolIds['DOCENTE'])->get(['id', 'nombre', 'apellido']);
+        foreach ($docentes as $doc) {
+            $primerApellido = explode(' ', trim($doc->apellido))[0];
+            DB::table('aulas_apertura')
+                ->whereNull('docente_id')
+                ->where('docente_nombre', 'like', '%' . $doc->nombre . ' ' . $primerApellido . '%')
+                ->update(['docente_id' => $doc->id]);
+        }
+
         // 9. Históricos Semestrales (CU7)
         if (DB::table('historicos_semestrales')->count() === 0) {
             DB::table('historicos_semestrales')->insert([

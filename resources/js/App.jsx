@@ -205,7 +205,7 @@ export default function App() {
     // ===================== APLICACIÓN AUTENTICADA =====================
     const renderVista = () => {
         switch (ruta) {
-            case '/dashboard':  return <DashboardView />;
+            case '/dashboard':  return <DashboardView puedeSincronizar={tienePermiso('entornos.editar')} />;
             case '/entornos':   return <EntornosView puedeEditar={tienePermiso('entornos.editar')} />;
             case '/apertura':   return <AperturaView puedeEditar={tienePermiso('apertura.editar')} />;
             case '/monitoreo':  return <MonitoreoView puedeEditar={tienePermiso('monitoreo.editar')} />;
@@ -215,7 +215,7 @@ export default function App() {
             case '/pagos':      return <PagosView />;
             case '/bitacora':   return <BitacoraView />;
             case '/admin':      return <AdminView />;
-            default:            return <DashboardView />;
+            default:            return <DashboardView puedeSincronizar={tienePermiso('entornos.editar')} />;
         }
     };
 

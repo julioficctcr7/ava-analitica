@@ -5,9 +5,9 @@ use App\Http\Controllers\Api\DedteController;
 use App\Http\Controllers\Api\PagosController;
 use Illuminate\Support\Facades\Route;
 
-// Rutas públicas
-Route::post('/auth/login', [AuthController::class, 'login']);
-Route::post('/visitas/registrar', [DedteController::class, 'registrarVisita']);
+// Rutas públicas (con límite de peticiones)
+Route::post('/auth/login', [AuthController::class, 'login'])->middleware('throttle:login');
+Route::post('/visitas/registrar', [DedteController::class, 'registrarVisita'])->middleware('throttle:visitas');
 
 // Rutas protegidas por API Token + Matriz RBAC
 Route::middleware('api.auth')->group(function () {
@@ -17,7 +17,8 @@ Route::middleware('api.auth')->group(function () {
 
     // CU6 & CU8: Dashboard y Estadísticas
     Route::get('/dashboard', [DedteController::class, 'dashboard'])->middleware('permiso:dashboard.ver');
-    Route::post('/sync-moodle-activos', [DedteController::class, 'syncMoodleActivos'])->middleware('permiso:dashboard.ver');
+    // La sincronización escribe en la BD: requiere permiso de edición de entornos, no solo de lectura del dashboard
+    Route::post('/sync-moodle-activos', [DedteController::class, 'syncMoodleActivos'])->middleware('permiso:entornos.editar');
 
     // CU2: Entornos Moodle
     Route::get('/entornos', [DedteController::class, 'entornosIndex'])->middleware('permiso:entornos.ver');
@@ -29,6 +30,7 @@ Route::middleware('api.auth')->group(function () {
 
     // CU3: Apertura e Infraestructura
     Route::get('/apertura', [DedteController::class, 'aperturaIndex'])->middleware('permiso:apertura.ver');
+    Route::get('/docentes', [DedteController::class, 'docentesIndex'])->middleware('permiso:apertura.editar');
     Route::post('/apertura', [DedteController::class, 'aperturaStore'])->middleware('permiso:apertura.editar');
     Route::put('/apertura/{id}', [DedteController::class, 'aperturaUpdate'])->middleware('permiso:apertura.editar');
     Route::delete('/apertura/{id}', [DedteController::class, 'aperturaDestroy'])->middleware('permiso:apertura.editar');

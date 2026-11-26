@@ -137,6 +137,7 @@ class MoodleSyncService
 
             $docenteNombre = 'Docente Moodle';
             $docenteCodigo = "DOC-M{$courseId}";
+            $docenteEmail = null;
             $estudiantes = [];
 
             foreach ($enrolled as $user) {
@@ -149,6 +150,7 @@ class MoodleSyncService
                     if ($docenteNombre === 'Docente Moodle') {
                         $docenteNombre = trim((string) ($user['fullname'] ?? ($user['username'] ?? 'Docente Moodle')));
                         $docenteCodigo = mb_substr((string) ($user['username'] ?? "DOC-{$user['id']}"), 0, 30);
+                        $docenteEmail = isset($user['email']) ? strtolower(trim((string) $user['email'])) : null;
                     }
                     continue;
                 }
@@ -326,6 +328,15 @@ class MoodleSyncService
                 'fecha_apertura'     => $aula->fecha_apertura ?? now()->toDateString(),
                 'updated_at'         => now(),
             ];
+
+            // Si el docente de Moodle tiene cuenta DOCENTE en el sistema (mismo correo), se vincula el aula
+            if ($docenteEmail) {
+                $docenteId = DB::table('usuarios_dedte as u')->join('roles as r', 'r.id', '=', 'u.rol_id')
+                    ->where('u.email', $docenteEmail)->where('r.codigo', 'DOCENTE')->value('u.id');
+                if ($docenteId) {
+                    $aulaPayload['docente_id'] = $docenteId;
+                }
+            }
 
             if ($aula) {
                 DB::table('aulas_apertura')->where('id', $aula->id)->update($aulaPayload);

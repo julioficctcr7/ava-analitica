@@ -37,7 +37,7 @@ function SemaforoBadge({ valor }) {
 }
 
 // ===================== CU6: CENTRO DE CONTROL Y ANALÍTICA ACADÉMICA DEDTE =====================
-export function DashboardView() {
+export function DashboardView({ puedeSincronizar = false }) {
     const [data, setData] = useState(null);
     const [error, setError] = useState('');
     const [bloque, setBloque] = useState('general');
@@ -133,26 +133,31 @@ export function DashboardView() {
                         <span className="px-3 py-1 rounded-full text-xs font-bold" style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}>
                             Mostrando {k.total_aulas} materias ({k.total_inscritos} estudiantes)
                         </span>
-                        <button
-                            onClick={() => sincronizarMoodle(false)}
-                            disabled={syncing}
-                            className="px-3 py-1 rounded-lg text-xs font-bold bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
-                            title="Consume la API REST de Moodle en vivo (cursos, inscritos, calificaciones y alertas)"
-                        >
-                            {syncing ? 'Sincronizando Moodle...' : 'Sincronizar Moodle API'}
-                        </button>
-                        <button
-                            onClick={() => {
-                                const next = !liveMode;
-                                setLiveMode(next);
-                                if (next) sincronizarMoodle(false);
-                            }}
-                            className={`px-3 py-1 rounded-lg text-xs font-bold cursor-pointer border ${liveMode ? 'bg-emerald-600 text-white border-emerald-600' : ''}`}
-                            style={!liveMode ? { borderColor: 'var(--border-color)' } : {}}
-                            title="Sincroniza automáticamente con Moodle cada 15 segundos"
-                        >
-                            {liveMode ? '● Tiempo Real ON (15s)' : '○ Tiempo Real OFF'}
-                        </button>
+                        {/* Sincronizar escribe en la BD: solo para roles con permiso entornos.editar */}
+                        {puedeSincronizar && (
+                            <>
+                                <button
+                                    onClick={() => sincronizarMoodle(false)}
+                                    disabled={syncing}
+                                    className="px-3 py-1 rounded-lg text-xs font-bold bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+                                    title="Consume la API REST de Moodle en vivo (cursos, inscritos, calificaciones y alertas)"
+                                >
+                                    {syncing ? 'Sincronizando Moodle...' : 'Sincronizar Moodle API'}
+                                </button>
+                                <button
+                                    onClick={() => {
+                                        const next = !liveMode;
+                                        setLiveMode(next);
+                                        if (next) sincronizarMoodle(false);
+                                    }}
+                                    className={`px-3 py-1 rounded-lg text-xs font-bold cursor-pointer border ${liveMode ? 'bg-emerald-600 text-white border-emerald-600' : ''}`}
+                                    style={!liveMode ? { borderColor: 'var(--border-color)' } : {}}
+                                    title="Sincroniza automáticamente con Moodle cada 15 segundos"
+                                >
+                                    {liveMode ? '● Tiempo Real ON (15s)' : '○ Tiempo Real OFF'}
+                                </button>
+                            </>
+                        )}
                         <button onClick={exportarExcel} disabled={exporting} className="px-3 py-1 rounded-lg text-xs font-bold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer">
                             {exporting ? 'Generando Excel...' : 'Exportar Excel (.xlsx)'}
                         </button>
@@ -780,26 +785,32 @@ export function AperturaView({ puedeEditar }) {
     const empty = {
         entorno_id: '', gestion: '2026-2', facultad: 'FICCT', carrera: 'Ingeniería en Informática',
         sigla: '', grupo: '', materia: '', docente_codigo: '', docente_nombre: '', formato_curso: 'MOSAICOS', estado_apertura: 'APERTURADA',
+        docente_id: '',
     };
     const [items, setItems] = useState([]);
     const [entornos, setEntornos] = useState([]);
+    const [docentes, setDocentes] = useState([]);
     const [msg, setMsg] = useState(null);
     const [editId, setEditId] = useState(null);
     const [form, setForm] = useState(empty);
 
     const cargar = () => {
         api.get('/apertura').then((r) => setItems(r.data));
-        api.get('/entornos').then((r) => {
-            setEntornos(r.data);
-            if (r.data[0] && !form.entorno_id) setForm((f) => ({ ...f, entorno_id: r.data[0].id }));
-        }).catch(() => {});
+        // Entornos y docentes solo se piden si el rol puede editar (evita 403 innecesarios en la bitácora)
+        if (puedeEditar) {
+            api.get('/entornos').then((r) => {
+                setEntornos(r.data);
+                if (r.data[0] && !form.entorno_id) setForm((f) => ({ ...f, entorno_id: r.data[0].id }));
+            }).catch(() => {});
+            api.get('/docentes').then((r) => setDocentes(r.data)).catch(() => {});
+        }
     };
     useEffect(() => { cargar(); }, []);
 
     const guardar = async (e) => {
         e.preventDefault();
         try {
-            const payload = { ...form, entorno_id: Number(form.entorno_id) };
+            const payload = { ...form, entorno_id: Number(form.entorno_id), docente_id: form.docente_id ? Number(form.docente_id) : null };
             const res = editId ? await api.put(`/apertura/${editId}`, payload) : await api.post('/apertura', payload);
             setMsg({ tipo: 'ok', texto: res.data.message });
             setEditId(null);
@@ -816,6 +827,7 @@ export function AperturaView({ puedeEditar }) {
             entorno_id: a.entorno_id, gestion: a.gestion, facultad: a.facultad, carrera: a.carrera,
             sigla: a.sigla, grupo: a.grupo, materia: a.materia, docente_codigo: a.docente_codigo,
             docente_nombre: a.docente_nombre, formato_curso: a.formato_curso || 'MOSAICOS', estado_apertura: a.estado_apertura,
+            docente_id: a.docente_id || '',
         });
     };
 
@@ -849,6 +861,10 @@ export function AperturaView({ puedeEditar }) {
                     <input className="themed-input px-3 py-2 text-sm" placeholder="Materia" value={form.materia} onChange={(e) => setForm({ ...form, materia: e.target.value })} required />
                     <input className="themed-input px-3 py-2 text-sm" placeholder="Cód. Docente" value={form.docente_codigo} onChange={(e) => setForm({ ...form, docente_codigo: e.target.value })} required />
                     <input className="themed-input px-3 py-2 text-sm md:col-span-2" placeholder="Nombre del Docente" value={form.docente_nombre} onChange={(e) => setForm({ ...form, docente_nombre: e.target.value })} required />
+                    <select className="themed-input px-3 py-2 text-sm" value={form.docente_id} onChange={(e) => setForm({ ...form, docente_id: e.target.value })} title="Cuenta DOCENTE que podrá ver esta aula">
+                        <option value="">Sin cuenta docente vinculada</option>
+                        {docentes.map((dc) => <option key={dc.id} value={dc.id}>{dc.nombre} {dc.apellido} (CI {dc.ci})</option>)}
+                    </select>
                     <select className="themed-input px-3 py-2 text-sm" value={form.estado_apertura} onChange={(e) => setForm({ ...form, estado_apertura: e.target.value })}>
                         <option value="APERTURADA">APERTURADA</option><option value="PENDIENTE">PENDIENTE</option><option value="OBSERVADA">OBSERVADA</option><option value="CERRADA">CERRADA</option>
                     </select>
@@ -881,7 +897,10 @@ export function AperturaView({ puedeEditar }) {
                                 <td className="p-3">{a.facultad}</td>
                                 <td className="p-3 font-semibold">{a.sigla}-{a.grupo}</td>
                                 <td className="p-3">{a.materia}</td>
-                                <td className="p-3">{a.docente_nombre}</td>
+                                <td className="p-3">
+                                    {a.docente_nombre}
+                                    {a.docente_cuenta && <span className="block text-[10px] opacity-70">Cuenta: {a.docente_cuenta}</span>}
+                                </td>
                                 <td className="p-3">{a.estado_apertura}</td>
                                 {puedeEditar && (
                                     <td className="p-3 space-x-3 whitespace-nowrap">
@@ -1310,7 +1329,7 @@ export function PagosView() {
                         </select>
                         <input className="themed-input px-3 py-2 text-sm" placeholder="Alias (ej. Visa BCP)" value={metodoForm.etiqueta} onChange={(e) => setMetodoForm({ ...metodoForm, etiqueta: e.target.value })} required />
                         <input className="themed-input px-3 py-2 text-sm" placeholder="Titular" value={metodoForm.titular} onChange={(e) => setMetodoForm({ ...metodoForm, titular: e.target.value })} required />
-                        <input className="themed-input px-3 py-2 text-sm" placeholder="Últ. 4 dígitos" value={metodoForm.ultimos_digitos} onChange={(e) => setMetodoForm({ ...metodoForm, ultimos_digitos: e.target.value })} />
+                        <input className="themed-input px-3 py-2 text-sm" placeholder="Últ. 4 dígitos" inputMode="numeric" maxLength={4} pattern="\d{4}" title="Solo los 4 últimos dígitos de la tarjeta" required={metodoForm.tipo === 'TARJETA'} value={metodoForm.ultimos_digitos} onChange={(e) => setMetodoForm({ ...metodoForm, ultimos_digitos: e.target.value.replace(/\D/g, '').slice(0, 4) })} />
                         <button type="submit" className="btn-primary px-4 py-2 text-sm font-bold col-span-2 cursor-pointer">Agregar Método</button>
                     </form>
                     <div className="space-y-2">

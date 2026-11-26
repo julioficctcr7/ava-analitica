@@ -46,8 +46,28 @@ class AuthController extends Controller
         }
 
         if ($usuario->estado !== 'ACTIVO') {
+            DB::table('bitacora_auditoria')->insert([
+                'usuario_id'    => $usuario->id,
+                'email_intento' => $usuario->email,
+                'accion'        => 'LOGIN_FALLIDO',
+                'recurso'       => '/api/auth/login',
+                'metodo'        => 'POST',
+                'ip'            => $request->ip(),
+                'exito'         => false,
+                'detalle'       => 'Intento de acceso con cuenta inactiva',
+                'created_at'    => now(),
+                'updated_at'    => now(),
+            ]);
+
             return response()->json(['message' => 'Su cuenta está inactiva. Contacte al Administrador DEDTE.'], 403);
         }
+
+        // Limpieza: se eliminan los tokens vencidos del usuario antes de emitir uno nuevo
+        DB::table('api_tokens')
+            ->where('usuario_id', $usuario->id)
+            ->whereNotNull('expires_at')
+            ->where('expires_at', '<', now())
+            ->delete();
 
         $plainToken = Str::random(60);
         DB::table('api_tokens')->insert([
