@@ -532,9 +532,11 @@ export function DashboardView() {
 
 // ===================== CU2: ENTORNOS MOODLE =====================
 export function EntornosView({ puedeEditar }) {
+    const empty = { codigo: '', nombre: '', tipo: 'VIRTUAL', url_base: 'https://ava.uagrm.edu.bo/', version_moodle: '5.1', estado_conexion: 'ACTIVO' };
     const [items, setItems] = useState([]);
     const [msg, setMsg] = useState(null);
-    const [form, setForm] = useState({ codigo: '', nombre: '', tipo: 'VIRTUAL', url_base: 'https://ava.uagrm.edu.bo/', version_moodle: '5.1', estado_conexion: 'ACTIVO' });
+    const [editId, setEditId] = useState(null);
+    const [form, setForm] = useState(empty);
 
     const cargar = () => api.get('/entornos').then((r) => setItems(r.data)).catch((e) => setMsg({ tipo: 'error', texto: extraerError(e) }));
     useEffect(() => { cargar(); }, []);
@@ -545,19 +547,30 @@ export function EntornosView({ puedeEditar }) {
             return setMsg({ tipo: 'error', texto: 'El código y el nombre del entorno son obligatorios.' });
         }
         try {
-            const res = await api.post('/entornos', form);
+            const res = editId ? await api.put(`/entornos/${editId}`, form) : await api.post('/entornos', form);
             setMsg({ tipo: 'ok', texto: res.data.message });
-            setForm({ codigo: '', nombre: '', tipo: 'VIRTUAL', url_base: 'https://ava.uagrm.edu.bo/', version_moodle: '5.1', estado_conexion: 'ACTIVO' });
+            setEditId(null);
+            setForm(empty);
             cargar();
         } catch (err) {
             setMsg({ tipo: 'error', texto: extraerError(err) });
         }
     };
 
+    const iniciarEdicion = (it) => {
+        setEditId(it.id);
+        setForm({
+            codigo: it.codigo, nombre: it.nombre, tipo: it.tipo,
+            url_base: it.url_base, version_moodle: it.version_moodle, estado_conexion: it.estado_conexion,
+        });
+    };
+
     const eliminar = async (id) => {
+        if (!window.confirm('¿Seguro que deseas eliminar este entorno Moodle?')) return;
         try {
             const res = await api.delete(`/entornos/${id}`);
             setMsg({ tipo: 'ok', texto: res.data.message });
+            if (editId === id) { setEditId(null); setForm(empty); }
             cargar();
         } catch (err) {
             setMsg({ tipo: 'error', texto: extraerError(err) });
@@ -580,7 +593,21 @@ export function EntornosView({ puedeEditar }) {
                     </select>
                     <input className="themed-input px-3 py-2 text-sm" type="url" placeholder="https://ava.uagrm.edu.bo/..." value={form.url_base} onChange={(e) => setForm({ ...form, url_base: e.target.value })} required />
                     <input className="themed-input px-3 py-2 text-sm" placeholder="Versión (ej. 5.1)" value={form.version_moodle} onChange={(e) => setForm({ ...form, version_moodle: e.target.value })} required />
-                    <button type="submit" className="btn-primary px-4 py-2 text-sm font-bold cursor-pointer">Registrar Entorno</button>
+                    <select className="themed-input px-3 py-2 text-sm" value={form.estado_conexion} onChange={(e) => setForm({ ...form, estado_conexion: e.target.value })}>
+                        <option value="ACTIVO">ACTIVO</option>
+                        <option value="MANTENIMIENTO">MANTENIMIENTO</option>
+                        <option value="INACTIVO">INACTIVO</option>
+                    </select>
+                    <div className="md:col-span-3 flex gap-2">
+                        <button type="submit" className="btn-primary px-5 py-2 text-sm font-bold cursor-pointer">
+                            {editId ? 'Guardar Cambios' : 'Registrar Entorno'}
+                        </button>
+                        {editId && (
+                            <button type="button" onClick={() => { setEditId(null); setForm(empty); }} className="px-4 py-2 text-sm rounded-lg border cursor-pointer" style={{ borderColor: 'var(--border-color)' }}>
+                                Cancelar
+                            </button>
+                        )}
+                    </div>
                 </form>
             )}
 
@@ -589,7 +616,7 @@ export function EntornosView({ puedeEditar }) {
                     <thead className="border-b" style={{ borderColor: 'var(--border-color)' }}>
                         <tr className="text-left">
                             <th className="p-3">Código</th><th className="p-3">Nombre</th><th className="p-3">Tipo</th><th className="p-3">URL</th><th className="p-3">Versión</th><th className="p-3">Estado</th>
-                            {puedeEditar && <th className="p-3">Acción</th>}
+                            {puedeEditar && <th className="p-3">Acciones</th>}
                         </tr>
                     </thead>
                     <tbody>
@@ -600,8 +627,13 @@ export function EntornosView({ puedeEditar }) {
                                 <td className="p-3">{it.tipo}</td>
                                 <td className="p-3 text-xs">{it.url_base}</td>
                                 <td className="p-3">{it.version_moodle}</td>
-                                <td className="p-3"><SemaforoBadge valor={it.estado_conexion === 'ACTIVO' ? 'VERDE' : 'AMARILLO'} /></td>
-                                {puedeEditar && <td className="p-3"><button onClick={() => eliminar(it.id)} className="text-red-600 text-xs font-bold hover:underline cursor-pointer">Eliminar</button></td>}
+                                <td className="p-3"><SemaforoBadge valor={it.estado_conexion === 'ACTIVO' ? 'VERDE' : (it.estado_conexion === 'MANTENIMIENTO' ? 'AMARILLO' : 'ROJO')} /></td>
+                                {puedeEditar && (
+                                    <td className="p-3 space-x-3 whitespace-nowrap">
+                                        <button onClick={() => iniciarEdicion(it)} className="text-blue-600 text-xs font-bold hover:underline cursor-pointer">Editar</button>
+                                        <button onClick={() => eliminar(it.id)} className="text-red-600 text-xs font-bold hover:underline cursor-pointer">Eliminar</button>
+                                    </td>
+                                )}
                             </tr>
                         ))}
                     </tbody>
@@ -613,13 +645,15 @@ export function EntornosView({ puedeEditar }) {
 
 // ===================== CU3: APERTURA E INFRAESTRUCTURA =====================
 export function AperturaView({ puedeEditar }) {
+    const empty = {
+        entorno_id: '', gestion: '2026-2', facultad: 'FICCT', carrera: 'Ingeniería en Informática',
+        sigla: '', grupo: '', materia: '', docente_codigo: '', docente_nombre: '', formato_curso: 'MOSAICOS', estado_apertura: 'APERTURADA',
+    };
     const [items, setItems] = useState([]);
     const [entornos, setEntornos] = useState([]);
     const [msg, setMsg] = useState(null);
-    const [form, setForm] = useState({
-        entorno_id: '', gestion: '2026-2', facultad: 'FICCT', carrera: 'Ingeniería en Informática',
-        sigla: '', grupo: '', materia: '', docente_codigo: '', docente_nombre: '', formato_curso: 'MOSAICOS', estado_apertura: 'APERTURADA',
-    });
+    const [editId, setEditId] = useState(null);
+    const [form, setForm] = useState(empty);
 
     const cargar = () => {
         api.get('/apertura').then((r) => setItems(r.data));
@@ -633,9 +667,32 @@ export function AperturaView({ puedeEditar }) {
     const guardar = async (e) => {
         e.preventDefault();
         try {
-            const res = await api.post('/apertura', { ...form, entorno_id: Number(form.entorno_id) });
+            const payload = { ...form, entorno_id: Number(form.entorno_id) };
+            const res = editId ? await api.put(`/apertura/${editId}`, payload) : await api.post('/apertura', payload);
             setMsg({ tipo: 'ok', texto: res.data.message });
-            setForm((f) => ({ ...f, sigla: '', grupo: '', materia: '', docente_codigo: '', docente_nombre: '' }));
+            setEditId(null);
+            setForm((f) => ({ ...empty, entorno_id: f.entorno_id || entornos[0]?.id || '' }));
+            cargar();
+        } catch (err) {
+            setMsg({ tipo: 'error', texto: extraerError(err) });
+        }
+    };
+
+    const iniciarEdicion = (a) => {
+        setEditId(a.id);
+        setForm({
+            entorno_id: a.entorno_id, gestion: a.gestion, facultad: a.facultad, carrera: a.carrera,
+            sigla: a.sigla, grupo: a.grupo, materia: a.materia, docente_codigo: a.docente_codigo,
+            docente_nombre: a.docente_nombre, formato_curso: a.formato_curso || 'MOSAICOS', estado_apertura: a.estado_apertura,
+        });
+    };
+
+    const eliminar = async (id) => {
+        if (!window.confirm('¿Seguro que deseas eliminar esta aula virtual?')) return;
+        try {
+            const res = await api.delete(`/apertura/${id}`);
+            setMsg({ tipo: 'ok', texto: res.data.message });
+            if (editId === id) setEditId(null);
             cargar();
         } catch (err) {
             setMsg({ tipo: 'error', texto: extraerError(err) });
@@ -663,7 +720,16 @@ export function AperturaView({ puedeEditar }) {
                     <select className="themed-input px-3 py-2 text-sm" value={form.estado_apertura} onChange={(e) => setForm({ ...form, estado_apertura: e.target.value })}>
                         <option value="APERTURADA">APERTURADA</option><option value="PENDIENTE">PENDIENTE</option><option value="OBSERVADA">OBSERVADA</option><option value="CERRADA">CERRADA</option>
                     </select>
-                    <button type="submit" className="btn-primary px-4 py-2 text-sm font-bold cursor-pointer">Registrar Aula</button>
+                    <div className="flex gap-2">
+                        <button type="submit" className="btn-primary px-4 py-2 text-sm font-bold flex-1 cursor-pointer">
+                            {editId ? 'Actualizar' : 'Registrar Aula'}
+                        </button>
+                        {editId && (
+                            <button type="button" onClick={() => { setEditId(null); setForm((f) => ({ ...empty, entorno_id: f.entorno_id })); }} className="px-3 py-2 text-xs rounded-lg border cursor-pointer" style={{ borderColor: 'var(--border-color)' }}>
+                                ✕
+                            </button>
+                        )}
+                    </div>
                 </form>
             )}
 
@@ -672,6 +738,7 @@ export function AperturaView({ puedeEditar }) {
                     <thead className="border-b" style={{ borderColor: 'var(--border-color)' }}>
                         <tr className="text-left">
                             <th className="p-3">Entorno</th><th className="p-3">Gestión</th><th className="p-3">Facultad</th><th className="p-3">Curso</th><th className="p-3">Materia</th><th className="p-3">Docente</th><th className="p-3">Estado</th>
+                            {puedeEditar && <th className="p-3">Acciones</th>}
                         </tr>
                     </thead>
                     <tbody>
@@ -684,6 +751,12 @@ export function AperturaView({ puedeEditar }) {
                                 <td className="p-3">{a.materia}</td>
                                 <td className="p-3">{a.docente_nombre}</td>
                                 <td className="p-3">{a.estado_apertura}</td>
+                                {puedeEditar && (
+                                    <td className="p-3 space-x-3 whitespace-nowrap">
+                                        <button onClick={() => iniciarEdicion(a)} className="text-blue-600 text-xs font-bold hover:underline cursor-pointer">Editar</button>
+                                        <button onClick={() => eliminar(a.id)} className="text-red-600 text-xs font-bold hover:underline cursor-pointer">Eliminar</button>
+                                    </td>
+                                )}
                             </tr>
                         ))}
                     </tbody>
@@ -695,10 +768,12 @@ export function AperturaView({ puedeEditar }) {
 
 // ===================== CU4: MONITOREO ACADÉMICO =====================
 export function MonitoreoView({ puedeEditar }) {
+    const empty = { aula_id: '', inscritos: 50, activos: 45, aprobados: 38, reprobados: 7, promedio_notas: 72 };
     const [items, setItems] = useState([]);
     const [aulas, setAulas] = useState([]);
     const [msg, setMsg] = useState(null);
-    const [form, setForm] = useState({ aula_id: '', inscritos: 50, activos: 45, aprobados: 38, reprobados: 7, promedio_notas: 72 });
+    const [editId, setEditId] = useState(null);
+    const [form, setForm] = useState(empty);
 
     const cargar = () => {
         api.get('/monitoreo').then((r) => setItems(r.data));
@@ -715,15 +790,37 @@ export function MonitoreoView({ puedeEditar }) {
             return setMsg({ tipo: 'error', texto: 'Los estudiantes activos no pueden superar a los inscritos.' });
         }
         try {
-            const res = await api.post('/monitoreo', {
+            const payload = {
                 aula_id: Number(form.aula_id),
                 inscritos: Number(form.inscritos),
                 activos: Number(form.activos),
                 aprobados: Number(form.aprobados),
                 reprobados: Number(form.reprobados),
                 promedio_notas: Number(form.promedio_notas),
-            });
+            };
+            const res = editId ? await api.put(`/monitoreo/${editId}`, payload) : await api.post('/monitoreo', payload);
             setMsg({ tipo: 'ok', texto: res.data.message });
+            setEditId(null);
+            cargar();
+        } catch (err) {
+            setMsg({ tipo: 'error', texto: extraerError(err) });
+        }
+    };
+
+    const iniciarEdicion = (m) => {
+        setEditId(m.id);
+        setForm({
+            aula_id: m.aula_id, inscritos: m.inscritos, activos: m.activos,
+            aprobados: m.aprobados, reprobados: m.reprobados, promedio_notas: m.promedio_notas,
+        });
+    };
+
+    const eliminar = async (id) => {
+        if (!window.confirm('¿Seguro que deseas eliminar este registro de monitoreo?')) return;
+        try {
+            const res = await api.delete(`/monitoreo/${id}`);
+            setMsg({ tipo: 'ok', texto: res.data.message });
+            if (editId === id) setEditId(null);
             cargar();
         } catch (err) {
             setMsg({ tipo: 'error', texto: extraerError(err) });
@@ -736,15 +833,23 @@ export function MonitoreoView({ puedeEditar }) {
             <AlertBanner msg={msg} onClose={() => setMsg(null)} />
 
             {puedeEditar && (
-                <form onSubmit={guardar} className="themed-card p-5 grid grid-cols-2 md:grid-cols-7 gap-3">
+                <form onSubmit={guardar} className="themed-card p-5 grid grid-cols-2 md:grid-cols-8 gap-3">
                     <select className="themed-input px-3 py-2 text-sm col-span-2" value={form.aula_id} onChange={(e) => setForm({ ...form, aula_id: e.target.value })}>
                         {aulas.map((a) => <option key={a.id} value={a.id}>{a.sigla}-{a.grupo} ({a.materia})</option>)}
                     </select>
                     <input className="themed-input px-3 py-2 text-sm" type="number" min="0" placeholder="Inscritos" value={form.inscritos} onChange={(e) => setForm({ ...form, inscritos: e.target.value })} required />
                     <input className="themed-input px-3 py-2 text-sm" type="number" min="0" placeholder="Activos" value={form.activos} onChange={(e) => setForm({ ...form, activos: e.target.value })} required />
                     <input className="themed-input px-3 py-2 text-sm" type="number" min="0" placeholder="Aprobados" value={form.aprobados} onChange={(e) => setForm({ ...form, aprobados: e.target.value })} required />
+                    <input className="themed-input px-3 py-2 text-sm" type="number" min="0" placeholder="Reprobados" value={form.reprobados} onChange={(e) => setForm({ ...form, reprobados: e.target.value })} required />
                     <input className="themed-input px-3 py-2 text-sm" type="number" min="0" max="100" step="0.1" placeholder="Promedio" value={form.promedio_notas} onChange={(e) => setForm({ ...form, promedio_notas: e.target.value })} required />
-                    <button type="submit" className="btn-primary px-4 py-2 text-sm font-bold cursor-pointer">Registrar</button>
+                    <div className="flex gap-1">
+                        <button type="submit" className="btn-primary px-3 py-2 text-xs font-bold flex-1 cursor-pointer">
+                            {editId ? 'Guardar' : 'Registrar'}
+                        </button>
+                        {editId && (
+                            <button type="button" onClick={() => setEditId(null)} className="px-2 py-2 text-xs rounded-lg border cursor-pointer" style={{ borderColor: 'var(--border-color)' }}>✕</button>
+                        )}
+                    </div>
                 </form>
             )}
 
@@ -753,6 +858,7 @@ export function MonitoreoView({ puedeEditar }) {
                     <thead className="border-b" style={{ borderColor: 'var(--border-color)' }}>
                         <tr className="text-left">
                             <th className="p-3">Curso</th><th className="p-3">Facultad</th><th className="p-3">Inscritos</th><th className="p-3">Activos</th><th className="p-3">Aprob.</th><th className="p-3">Reprob.</th><th className="p-3">Promedio</th><th className="p-3">Densidad</th>
+                            {puedeEditar && <th className="p-3">Acciones</th>}
                         </tr>
                     </thead>
                     <tbody>
@@ -766,6 +872,12 @@ export function MonitoreoView({ puedeEditar }) {
                                 <td className="p-3">{m.reprobados}</td>
                                 <td className="p-3 font-semibold">{m.promedio_notas}</td>
                                 <td className="p-3 font-bold">{m.densidad_pct}%</td>
+                                {puedeEditar && (
+                                    <td className="p-3 space-x-3 whitespace-nowrap">
+                                        <button onClick={() => iniciarEdicion(m)} className="text-blue-600 text-xs font-bold hover:underline cursor-pointer">Editar</button>
+                                        <button onClick={() => eliminar(m.id)} className="text-red-600 text-xs font-bold hover:underline cursor-pointer">Eliminar</button>
+                                    </td>
+                                )}
                             </tr>
                         ))}
                     </tbody>
@@ -777,10 +889,12 @@ export function MonitoreoView({ puedeEditar }) {
 
 // ===================== CU5: DESERCIÓN Y SEMÁFOROS =====================
 export function RiesgoView({ puedeEditar }) {
+    const empty = { aula_id: '', total_inscritos: 50, retiros: 10, en_mora: 3, observacion: '' };
     const [items, setItems] = useState([]);
     const [aulas, setAulas] = useState([]);
     const [msg, setMsg] = useState(null);
-    const [form, setForm] = useState({ aula_id: '', total_inscritos: 50, retiros: 10, en_mora: 3, observacion: '' });
+    const [editId, setEditId] = useState(null);
+    const [form, setForm] = useState(empty);
 
     const cargar = () => {
         api.get('/riesgo').then((r) => setItems(r.data));
@@ -797,15 +911,37 @@ export function RiesgoView({ puedeEditar }) {
             return setMsg({ tipo: 'error', texto: 'Los retiros no pueden superar el total de inscritos.' });
         }
         try {
-            const res = await api.post('/riesgo', {
+            const payload = {
                 aula_id: Number(form.aula_id),
                 total_inscritos: Number(form.total_inscritos),
                 retiros: Number(form.retiros),
                 en_mora: Number(form.en_mora),
                 observacion: form.observacion,
-            });
+            };
+            const res = editId ? await api.put(`/riesgo/${editId}`, payload) : await api.post('/riesgo', payload);
             setMsg({ tipo: 'ok', texto: res.data.message });
+            setEditId(null);
             setForm((f) => ({ ...f, observacion: '' }));
+            cargar();
+        } catch (err) {
+            setMsg({ tipo: 'error', texto: extraerError(err) });
+        }
+    };
+
+    const iniciarEdicion = (r) => {
+        setEditId(r.id);
+        setForm({
+            aula_id: r.aula_id, total_inscritos: r.total_inscritos,
+            retiros: r.retiros, en_mora: r.en_mora, observacion: r.observacion || '',
+        });
+    };
+
+    const eliminar = async (id) => {
+        if (!window.confirm('¿Seguro que deseas eliminar esta evaluación de riesgo?')) return;
+        try {
+            const res = await api.delete(`/riesgo/${id}`);
+            setMsg({ tipo: 'ok', texto: res.data.message });
+            if (editId === id) setEditId(null);
             cargar();
         } catch (err) {
             setMsg({ tipo: 'error', texto: extraerError(err) });
@@ -825,7 +961,14 @@ export function RiesgoView({ puedeEditar }) {
                     <input className="themed-input px-3 py-2 text-sm" type="number" min="1" placeholder="Inscritos" value={form.total_inscritos} onChange={(e) => setForm({ ...form, total_inscritos: e.target.value })} required />
                     <input className="themed-input px-3 py-2 text-sm" type="number" min="0" placeholder="Retiros" value={form.retiros} onChange={(e) => setForm({ ...form, retiros: e.target.value })} required />
                     <input className="themed-input px-3 py-2 text-sm" type="number" min="0" placeholder="En Mora" value={form.en_mora} onChange={(e) => setForm({ ...form, en_mora: e.target.value })} required />
-                    <button type="submit" className="btn-primary px-4 py-2 text-sm font-bold cursor-pointer">Evaluar Riesgo</button>
+                    <div className="flex gap-1">
+                        <button type="submit" className="btn-primary px-3 py-2 text-sm font-bold flex-1 cursor-pointer">
+                            {editId ? 'Guardar' : 'Evaluar'}
+                        </button>
+                        {editId && (
+                            <button type="button" onClick={() => setEditId(null)} className="px-2.5 py-2 text-xs rounded-lg border cursor-pointer" style={{ borderColor: 'var(--border-color)' }}>✕</button>
+                        )}
+                    </div>
                     <input className="themed-input px-3 py-2 text-sm md:col-span-6" placeholder="Observación técnica del analista..." value={form.observacion} onChange={(e) => setForm({ ...form, observacion: e.target.value })} />
                 </form>
             )}
@@ -835,6 +978,7 @@ export function RiesgoView({ puedeEditar }) {
                     <thead className="border-b" style={{ borderColor: 'var(--border-color)' }}>
                         <tr className="text-left">
                             <th className="p-3">Curso</th><th className="p-3">Facultad</th><th className="p-3">Inscritos</th><th className="p-3">Retiros</th><th className="p-3">Mora</th><th className="p-3">Deserción</th><th className="p-3">Semáforo</th><th className="p-3">Observación</th>
+                            {puedeEditar && <th className="p-3">Acciones</th>}
                         </tr>
                     </thead>
                     <tbody>
@@ -848,6 +992,12 @@ export function RiesgoView({ puedeEditar }) {
                                 <td className="p-3 font-bold">{r.tasa_desercion}%</td>
                                 <td className="p-3"><SemaforoBadge valor={r.semaforo} /></td>
                                 <td className="p-3 text-xs">{r.observacion || '-'}</td>
+                                {puedeEditar && (
+                                    <td className="p-3 space-x-3 whitespace-nowrap">
+                                        <button onClick={() => iniciarEdicion(r)} className="text-blue-600 text-xs font-bold hover:underline cursor-pointer">Editar</button>
+                                        <button onClick={() => eliminar(r.id)} className="text-red-600 text-xs font-bold hover:underline cursor-pointer">Eliminar</button>
+                                    </td>
+                                )}
                             </tr>
                         ))}
                     </tbody>
@@ -1135,24 +1285,107 @@ export function BitacoraView() {
     );
 }
 
-// ===================== CU1: ADMINISTRACIÓN =====================
+// ===================== CU1: ADMINISTRACIÓN (USUARIOS, ROLES RBAC Y PARÁMETROS) =====================
 export function AdminView() {
-    const [data, setData] = useState({ usuarios: [], roles: [], parametros: [] });
+    const emptyUser = { ci: '', nombre: '', apellido: '', email: '', password: '', rol_id: '', telefono: '', estado: 'ACTIVO' };
+    const emptyRol = { codigo: '', nombre: '', descripcion: '', permiso_ids: [] };
+
+    const [data, setData] = useState({ usuarios: [], roles: [], permisos: [], parametros: [] });
     const [msg, setMsg] = useState(null);
-    const [uForm, setUForm] = useState({ ci: '', nombre: '', apellido: '', email: '', password: '', rol_id: '', telefono: '' });
+    const [tab, setTab] = useState('usuarios'); // 'usuarios' | 'roles' | 'parametros'
+
+    // Estado CRUD Usuarios
+    const [editUserId, setEditUserId] = useState(null);
+    const [uForm, setUForm] = useState(emptyUser);
+
+    // Estado CRUD Roles y Matriz RBAC
+    const [editRolId, setEditRolId] = useState(null);
+    const [rForm, setRForm] = useState(emptyRol);
 
     const cargar = () => api.get('/admin').then((r) => {
         setData(r.data);
-        if (r.data.roles[0] && !uForm.rol_id) setUForm((f) => ({ ...f, rol_id: r.data.roles[0].id }));
+        if (r.data.roles[0] && !uForm.rol_id) {
+            setUForm((f) => ({ ...f, rol_id: r.data.roles[0].id }));
+        }
     });
     useEffect(() => { cargar(); }, []);
 
-    const crearUsuario = async (e) => {
+    const guardarUsuario = async (e) => {
         e.preventDefault();
         try {
-            const r = await api.post('/admin/usuarios', { ...uForm, rol_id: Number(uForm.rol_id) });
+            const payload = { ...uForm, rol_id: Number(uForm.rol_id) };
+            if (editUserId && !payload.password) delete payload.password;
+            const r = editUserId
+                ? await api.put(`/admin/usuarios/${editUserId}`, payload)
+                : await api.post('/admin/usuarios', payload);
             setMsg({ tipo: 'ok', texto: r.data.message });
-            setUForm((f) => ({ ...f, ci: '', nombre: '', apellido: '', email: '', password: '', telefono: '' }));
+            setEditUserId(null);
+            setUForm((f) => ({ ...emptyUser, rol_id: f.rol_id || data.roles[0]?.id || '' }));
+            cargar();
+        } catch (err) { setMsg({ tipo: 'error', texto: extraerError(err) }); }
+    };
+
+    const editarUsuario = (u) => {
+        setEditUserId(u.id);
+        setUForm({
+            ci: u.ci, nombre: u.nombre, apellido: u.apellido, email: u.email,
+            password: '', rol_id: u.rol_id, telefono: u.telefono || '', estado: u.estado,
+        });
+        setTab('usuarios');
+    };
+
+    const eliminarUsuario = async (u) => {
+        if (!window.confirm(`¿Eliminar al usuario ${u.nombre} ${u.apellido} (${u.email})?`)) return;
+        try {
+            const r = await api.delete(`/admin/usuarios/${u.id}`);
+            setMsg({ tipo: 'ok', texto: r.data.message });
+            if (editUserId === u.id) { setEditUserId(null); setUForm((f) => ({ ...emptyUser, rol_id: f.rol_id })); }
+            cargar();
+        } catch (err) { setMsg({ tipo: 'error', texto: extraerError(err) }); }
+    };
+
+    const togglePermisoRol = (permId) => {
+        setRForm((prev) => {
+            const exists = prev.permiso_ids.includes(permId);
+            return {
+                ...prev,
+                permiso_ids: exists
+                    ? prev.permiso_ids.filter((id) => id !== permId)
+                    : [...prev.permiso_ids, permId],
+            };
+        });
+    };
+
+    const guardarRol = async (e) => {
+        e.preventDefault();
+        try {
+            const r = editRolId
+                ? await api.put(`/admin/roles/${editRolId}`, rForm)
+                : await api.post('/admin/roles', rForm);
+            setMsg({ tipo: 'ok', texto: r.data.message });
+            setEditRolId(null);
+            setRForm(emptyRol);
+            cargar();
+        } catch (err) { setMsg({ tipo: 'error', texto: extraerError(err) }); }
+    };
+
+    const editarRol = (rol) => {
+        setEditRolId(rol.id);
+        setRForm({
+            codigo: rol.codigo,
+            nombre: rol.nombre,
+            descripcion: rol.descripcion || '',
+            permiso_ids: [...(rol.permiso_ids || [])],
+        });
+        setTab('roles');
+    };
+
+    const eliminarRol = async (rol) => {
+        if (!window.confirm(`¿Eliminar el rol ${rol.codigo} (${rol.nombre})?`)) return;
+        try {
+            const r = await api.delete(`/admin/roles/${rol.id}`);
+            setMsg({ tipo: 'ok', texto: r.data.message });
+            if (editRolId === rol.id) { setEditRolId(null); setRForm(emptyRol); }
             cargar();
         } catch (err) { setMsg({ tipo: 'error', texto: extraerError(err) }); }
     };
@@ -1169,49 +1402,204 @@ export function AdminView() {
 
     return (
         <div className="space-y-6">
-            <h1 className="text-2xl font-extrabold">Administración del Sistema: Usuarios, Roles y Parámetros (CU1)</h1>
-            <AlertBanner msg={msg} onClose={() => setMsg(null)} />
-
-            <form onSubmit={crearUsuario} className="themed-card p-5 grid grid-cols-1 md:grid-cols-4 gap-3">
-                <input className="themed-input px-3 py-2 text-sm" placeholder="CI / Registro" value={uForm.ci} onChange={(e) => setUForm({ ...uForm, ci: e.target.value })} required />
-                <input className="themed-input px-3 py-2 text-sm" placeholder="Nombre" value={uForm.nombre} onChange={(e) => setUForm({ ...uForm, nombre: e.target.value })} required />
-                <input className="themed-input px-3 py-2 text-sm" placeholder="Apellido" value={uForm.apellido} onChange={(e) => setUForm({ ...uForm, apellido: e.target.value })} required />
-                <input className="themed-input px-3 py-2 text-sm" type="email" placeholder="Correo institucional" value={uForm.email} onChange={(e) => setUForm({ ...uForm, email: e.target.value })} required />
-                <input className="themed-input px-3 py-2 text-sm" type="password" minLength={6} placeholder="Contraseña (mín. 6)" value={uForm.password} onChange={(e) => setUForm({ ...uForm, password: e.target.value })} required />
-                <select className="themed-input px-3 py-2 text-sm" value={uForm.rol_id} onChange={(e) => setUForm({ ...uForm, rol_id: e.target.value })}>
-                    {data.roles.map((r) => <option key={r.id} value={r.id}>{r.codigo} - {r.nombre}</option>)}
-                </select>
-                <input className="themed-input px-3 py-2 text-sm" placeholder="Teléfono" value={uForm.telefono} onChange={(e) => setUForm({ ...uForm, telefono: e.target.value })} />
-                <button type="submit" className="btn-primary px-4 py-2 text-sm font-bold cursor-pointer">Crear Usuario</button>
-            </form>
-
-            <div className="themed-card p-5 overflow-x-auto">
-                <h2 className="font-bold text-lg mb-3">Usuarios Registrados</h2>
-                <table className="w-full text-sm">
-                    <thead className="border-b" style={{ borderColor: 'var(--border-color)' }}>
-                        <tr className="text-left"><th className="p-2">CI</th><th className="p-2">Nombre</th><th className="p-2">Email</th><th className="p-2">Rol</th><th className="p-2">Estado</th></tr>
-                    </thead>
-                    <tbody>
-                        {data.usuarios.map((u) => (
-                            <tr key={u.id} className="border-b" style={{ borderColor: 'var(--border-color)' }}>
-                                <td className="p-2">{u.ci}</td><td className="p-2 font-semibold">{u.nombre} {u.apellido}</td><td className="p-2">{u.email}</td><td className="p-2 font-bold">{u.rol_codigo}</td><td className="p-2">{u.estado}</td>
-                            </tr>
-                        ))}
-                    </tbody>
-                </table>
-            </div>
-
-            <div className="themed-card p-5">
-                <h2 className="font-bold text-lg mb-3">Parámetros y Umbrales del Sistema</h2>
-                <div className="space-y-2">
-                    {data.parametros.map((p) => (
-                        <div key={p.id} className="p-3 rounded-lg border flex justify-between items-center text-sm" style={{ borderColor: 'var(--border-color)' }}>
-                            <div><strong>{p.clave}</strong>: <span className="font-mono font-bold">{p.valor}</span> — <span className="opacity-75">{p.descripcion}</span></div>
-                            <button onClick={() => editarParam(p.id, p.valor)} className="btn-primary px-3 py-1 text-xs font-bold cursor-pointer">Editar</button>
-                        </div>
+            <div className="flex flex-wrap justify-between items-center gap-3">
+                <h1 className="text-2xl font-extrabold">Administración del Sistema: Usuarios, Roles RBAC y Parámetros (CU1)</h1>
+                <div className="flex gap-2 text-xs">
+                    {[
+                        { id: 'usuarios', label: `Usuarios (${data.usuarios.length})` },
+                        { id: 'roles', label: `Roles y Permisos RBAC (${data.roles.length})` },
+                        { id: 'parametros', label: `Parámetros (${data.parametros.length})` },
+                    ].map((t) => (
+                        <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => setTab(t.id)}
+                            className={`px-3.5 py-2 rounded-lg font-bold border cursor-pointer ${tab === t.id ? 'btn-primary' : ''}`}
+                            style={tab === t.id ? {} : { borderColor: 'var(--border-color)' }}
+                        >
+                            {t.label}
+                        </button>
                     ))}
                 </div>
             </div>
+
+            <AlertBanner msg={msg} onClose={() => setMsg(null)} />
+
+            {/* ===================== SUB-MÓDULO 1: CRUD USUARIOS ===================== */}
+            {tab === 'usuarios' && (
+                <div className="space-y-5">
+                    <form onSubmit={guardarUsuario} className="themed-card p-5 space-y-3">
+                        <div className="flex justify-between items-center">
+                            <h2 className="font-bold text-base">{editUserId ? `Editando Usuario #${editUserId}` : 'Registrar Nuevo Usuario'}</h2>
+                            {editUserId && (
+                                <button type="button" onClick={() => { setEditUserId(null); setUForm((f) => ({ ...emptyUser, rol_id: f.rol_id })); }} className="text-xs font-bold underline cursor-pointer">
+                                    Cancelar edición
+                                </button>
+                            )}
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                            <input className="themed-input px-3 py-2 text-sm" placeholder="CI / Registro" value={uForm.ci} onChange={(e) => setUForm({ ...uForm, ci: e.target.value })} required />
+                            <input className="themed-input px-3 py-2 text-sm" placeholder="Nombre" value={uForm.nombre} onChange={(e) => setUForm({ ...uForm, nombre: e.target.value })} required />
+                            <input className="themed-input px-3 py-2 text-sm" placeholder="Apellido" value={uForm.apellido} onChange={(e) => setUForm({ ...uForm, apellido: e.target.value })} required />
+                            <input className="themed-input px-3 py-2 text-sm" type="email" placeholder="Correo institucional" value={uForm.email} onChange={(e) => setUForm({ ...uForm, email: e.target.value })} required />
+                            <input className="themed-input px-3 py-2 text-sm" type="password" minLength={6} placeholder={editUserId ? 'Nueva contraseña (opcional)' : 'Contraseña (mín. 6)'} value={uForm.password} onChange={(e) => setUForm({ ...uForm, password: e.target.value })} required={!editUserId} />
+                            <select className="themed-input px-3 py-2 text-sm" value={uForm.rol_id} onChange={(e) => setUForm({ ...uForm, rol_id: e.target.value })}>
+                                {data.roles.map((r) => <option key={r.id} value={r.id}>{r.codigo} - {r.nombre}</option>)}
+                            </select>
+                            <input className="themed-input px-3 py-2 text-sm" placeholder="Teléfono" value={uForm.telefono} onChange={(e) => setUForm({ ...uForm, telefono: e.target.value })} />
+                            {editUserId ? (
+                                <select className="themed-input px-3 py-2 text-sm" value={uForm.estado} onChange={(e) => setUForm({ ...uForm, estado: e.target.value })}>
+                                    <option value="ACTIVO">ACTIVO</option>
+                                    <option value="INACTIVO">INACTIVO</option>
+                                </select>
+                            ) : (
+                                <button type="submit" className="btn-primary px-4 py-2 text-sm font-bold cursor-pointer">Crear Usuario</button>
+                            )}
+                            {editUserId && (
+                                <button type="submit" className="btn-primary px-4 py-2 text-sm font-bold md:col-span-4 cursor-pointer">
+                                    Guardar Cambios del Usuario
+                                </button>
+                            )}
+                        </div>
+                    </form>
+
+                    <div className="themed-card p-5 overflow-x-auto">
+                        <h2 className="font-bold text-lg mb-3">Usuarios Registrados</h2>
+                        <table className="w-full text-sm">
+                            <thead className="border-b" style={{ borderColor: 'var(--border-color)' }}>
+                                <tr className="text-left">
+                                    <th className="p-2">CI</th><th className="p-2">Nombre</th><th className="p-2">Email</th><th className="p-2">Rol</th><th className="p-2">Estado</th><th className="p-2">Acciones</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {data.usuarios.map((u) => (
+                                    <tr key={u.id} className="border-b" style={{ borderColor: 'var(--border-color)' }}>
+                                        <td className="p-2">{u.ci}</td>
+                                        <td className="p-2 font-semibold">{u.nombre} {u.apellido}</td>
+                                        <td className="p-2">{u.email}</td>
+                                        <td className="p-2 font-bold">{u.rol_codigo}</td>
+                                        <td className="p-2"><SemaforoBadge valor={u.estado === 'ACTIVO' ? 'VERDE' : 'ROJO'} /></td>
+                                        <td className="p-2 space-x-3 whitespace-nowrap">
+                                            <button onClick={() => editarUsuario(u)} className="text-blue-600 text-xs font-bold hover:underline cursor-pointer">Editar</button>
+                                            <button onClick={() => eliminarUsuario(u)} className="text-red-600 text-xs font-bold hover:underline cursor-pointer">Eliminar</button>
+                                        </td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            )}
+
+            {/* ===================== SUB-MÓDULO 2: CRUD ROLES Y MATRIZ RBAC ===================== */}
+            {tab === 'roles' && (
+                <div className="space-y-5">
+                    <form onSubmit={guardarRol} className="themed-card p-5 space-y-4">
+                        <div className="flex justify-between items-center">
+                            <div>
+                                <h2 className="font-bold text-base">{editRolId ? `Editando Rol: ${rForm.codigo}` : 'Crear Nuevo Rol y Asignar Permisos (RBAC)'}</h2>
+                                <p className="text-xs opacity-70">Los permisos marcados controlan en tiempo real el menú lateral dinámico y los endpoints de la API REST.</p>
+                            </div>
+                            {editRolId && (
+                                <button type="button" onClick={() => { setEditRolId(null); setRForm(emptyRol); }} className="text-xs font-bold underline cursor-pointer">
+                                    Cancelar edición
+                                </button>
+                            )}
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                            <input
+                                className="themed-input px-3 py-2 text-sm"
+                                placeholder="Código (ej. UAGD, COORDINADOR)"
+                                value={rForm.codigo}
+                                onChange={(e) => setRForm({ ...rForm, codigo: e.target.value })}
+                                disabled={editRolId && rForm.codigo === 'ADMIN'}
+                                required
+                            />
+                            <input className="themed-input px-3 py-2 text-sm" placeholder="Nombre del Rol" value={rForm.nombre} onChange={(e) => setRForm({ ...rForm, nombre: e.target.value })} required />
+                            <input className="themed-input px-3 py-2 text-sm" placeholder="Descripción funcional" value={rForm.descripcion} onChange={(e) => setRForm({ ...rForm, descripcion: e.target.value })} />
+                        </div>
+
+                        <div>
+                            <div className="text-xs font-bold uppercase opacity-75 mb-2">
+                                Matriz de Permisos ({rForm.permiso_ids.length} de {data.permisos.length} seleccionados)
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                                {data.permisos.map((p) => {
+                                    const checked = rForm.permiso_ids.includes(p.id);
+                                    return (
+                                        <label
+                                            key={p.id}
+                                            className="flex items-start gap-2 p-2.5 rounded-lg border text-xs cursor-pointer"
+                                            style={{
+                                                borderColor: checked ? 'var(--accent)' : 'var(--border-color)',
+                                                backgroundColor: checked ? 'var(--accent-soft)' : 'transparent',
+                                            }}
+                                        >
+                                            <input type="checkbox" checked={checked} onChange={() => togglePermisoRol(p.id)} className="mt-0.5" />
+                                            <div>
+                                                <div className="font-bold">{p.codigo}</div>
+                                                <div className="opacity-75">{p.descripcion}</div>
+                                            </div>
+                                        </label>
+                                    );
+                                })}
+                            </div>
+                        </div>
+
+                        <button type="submit" className="btn-primary px-5 py-2 text-sm font-bold cursor-pointer">
+                            {editRolId ? 'Guardar Rol y Permisos RBAC' : 'Crear Rol RBAC'}
+                        </button>
+                    </form>
+
+                    <div className="themed-card p-5 overflow-x-auto">
+                        <h2 className="font-bold text-lg mb-3">Roles del Sistema y Permisos Asignados</h2>
+                        <table className="w-full text-sm">
+                            <thead className="border-b" style={{ borderColor: 'var(--border-color)' }}>
+                                <tr className="text-left">
+                                    <th className="p-2.5">Código</th><th className="p-2.5">Nombre</th><th className="p-2.5">Descripción</th><th className="p-2.5">Permisos</th><th className="p-2.5">Usuarios</th><th className="p-2.5">Acciones</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {data.roles.map((r) => (
+                                    <tr key={r.id} className="border-b" style={{ borderColor: 'var(--border-color)' }}>
+                                        <td className="p-2.5 font-extrabold">{r.codigo}</td>
+                                        <td className="p-2.5 font-semibold">{r.nombre}</td>
+                                        <td className="p-2.5 text-xs opacity-80">{r.descripcion || '-'}</td>
+                                        <td className="p-2.5">
+                                            <span className="px-2.5 py-0.5 rounded-full text-xs font-bold" style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}>
+                                                {(r.permiso_ids || []).length} permisos
+                                            </span>
+                                        </td>
+                                        <td className="p-2.5 text-xs font-bold">{r.usuarios_count}</td>
+                                        <td className="p-2.5 space-x-3 whitespace-nowrap">
+                                            <button onClick={() => editarRol(r)} className="text-blue-600 text-xs font-bold hover:underline cursor-pointer">Editar Permisos</button>
+                                            {r.codigo !== 'ADMIN' && (
+                                                <button onClick={() => eliminarRol(r)} className="text-red-600 text-xs font-bold hover:underline cursor-pointer">Eliminar</button>
+                                            )}
+                                        </td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            )}
+
+            {/* ===================== SUB-MÓDULO 3: PARÁMETROS ===================== */}
+            {tab === 'parametros' && (
+                <div className="themed-card p-5">
+                    <h2 className="font-bold text-lg mb-3">Parámetros y Umbrales del Sistema</h2>
+                    <div className="space-y-2">
+                        {data.parametros.map((p) => (
+                            <div key={p.id} className="p-3 rounded-lg border flex justify-between items-center text-sm" style={{ borderColor: 'var(--border-color)' }}>
+                                <div><strong>{p.clave}</strong>: <span className="font-mono font-bold">{p.valor}</span> — <span className="opacity-75">{p.descripcion}</span></div>
+                                <button onClick={() => editarParam(p.id, p.valor)} className="btn-primary px-3 py-1 text-xs font-bold cursor-pointer">Editar</button>
+                            </div>
+                        ))}
+                    </div>
+                </div>
+            )}
         </div>
     );
 }

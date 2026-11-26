@@ -21,19 +21,26 @@ Route::middleware('api.auth')->group(function () {
     // CU2: Entornos Moodle
     Route::get('/entornos', [DedteController::class, 'entornosIndex'])->middleware('permiso:entornos.ver');
     Route::post('/entornos', [DedteController::class, 'entornosStore'])->middleware('permiso:entornos.editar');
+    Route::put('/entornos/{id}', [DedteController::class, 'entornosUpdate'])->middleware('permiso:entornos.editar');
     Route::delete('/entornos/{id}', [DedteController::class, 'entornosDestroy'])->middleware('permiso:entornos.editar');
 
     // CU3: Apertura e Infraestructura
     Route::get('/apertura', [DedteController::class, 'aperturaIndex'])->middleware('permiso:apertura.ver');
     Route::post('/apertura', [DedteController::class, 'aperturaStore'])->middleware('permiso:apertura.editar');
+    Route::put('/apertura/{id}', [DedteController::class, 'aperturaUpdate'])->middleware('permiso:apertura.editar');
+    Route::delete('/apertura/{id}', [DedteController::class, 'aperturaDestroy'])->middleware('permiso:apertura.editar');
 
     // CU4: Monitoreo Académico
     Route::get('/monitoreo', [DedteController::class, 'monitoreoIndex'])->middleware('permiso:monitoreo.ver');
     Route::post('/monitoreo', [DedteController::class, 'monitoreoStore'])->middleware('permiso:monitoreo.editar');
+    Route::put('/monitoreo/{id}', [DedteController::class, 'monitoreoUpdate'])->middleware('permiso:monitoreo.editar');
+    Route::delete('/monitoreo/{id}', [DedteController::class, 'monitoreoDestroy'])->middleware('permiso:monitoreo.editar');
 
     // CU5: Deserción y Semáforos
     Route::get('/riesgo', [DedteController::class, 'riesgoIndex'])->middleware('permiso:riesgo.ver');
     Route::post('/riesgo', [DedteController::class, 'riesgoStore'])->middleware('permiso:riesgo.editar');
+    Route::put('/riesgo/{id}', [DedteController::class, 'riesgoUpdate'])->middleware('permiso:riesgo.editar');
+    Route::delete('/riesgo/{id}', [DedteController::class, 'riesgoDestroy'])->middleware('permiso:riesgo.editar');
 
     // CU7: Históricos Semestrales
     Route::get('/historicos', [DedteController::class, 'historicosIndex'])->middleware('permiso:historicos.ver');
@@ -41,9 +48,14 @@ Route::middleware('api.auth')->group(function () {
     // Auditoría y Bitácora
     Route::get('/bitacora', [DedteController::class, 'bitacoraIndex'])->middleware('permiso:bitacora.ver');
 
-    // CU1: Administración (Usuarios y Parámetros)
+    // CU1: Administración (Usuarios, Roles/RBAC y Parámetros)
     Route::get('/admin', [DedteController::class, 'adminData'])->middleware('permiso:admin.gestionar');
     Route::post('/admin/usuarios', [DedteController::class, 'usuarioStore'])->middleware('permiso:admin.gestionar');
+    Route::put('/admin/usuarios/{id}', [DedteController::class, 'usuarioUpdate'])->middleware('permiso:admin.gestionar');
+    Route::delete('/admin/usuarios/{id}', [DedteController::class, 'usuarioDestroy'])->middleware('permiso:admin.gestionar');
+    Route::post('/admin/roles', [DedteController::class, 'rolStore'])->middleware('permiso:admin.gestionar');
+    Route::put('/admin/roles/{id}', [DedteController::class, 'rolUpdate'])->middleware('permiso:admin.gestionar');
+    Route::delete('/admin/roles/{id}', [DedteController::class, 'rolDestroy'])->middleware('permiso:admin.gestionar');
     Route::put('/admin/parametros/{id}', [DedteController::class, 'parametroUpdate'])->middleware('permiso:admin.gestionar');
 
     // Requisito #10: Módulo de Pagos Electrónicos

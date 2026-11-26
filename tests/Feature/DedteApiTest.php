@@ -76,5 +76,58 @@ class DedteApiTest extends TestCase
             ->assertStatus(200)
             ->assertJsonPath('resumen.logins_fallidos', 1)
             ->assertJsonPath('resumen.accesos_denegados', 1);
+
+        // 5. CRUD completo de Roles RBAC, Usuarios y Módulos (Apertura, Monitoreo, Riesgo)
+        $adminInfo = $this->withHeader('Authorization', "Bearer {$adminToken}")->getJson('/api/admin');
+        $adminInfo->assertStatus(200);
+        $permIds = collect($adminInfo->json('permisos'))->take(2)->pluck('id')->all();
+
+        $rolRes = $this->withHeader('Authorization', "Bearer {$adminToken}")
+            ->postJson('/api/admin/roles', [
+                'codigo'      => 'UAGD',
+                'nombre'      => 'Coordinador UAGD Carrera',
+                'descripcion' => 'Rol de seguimiento por carrera',
+                'permiso_ids' => $permIds,
+            ]);
+        $rolRes->assertStatus(201);
+        $rolId = $rolRes->json('id');
+
+        $this->withHeader('Authorization', "Bearer {$adminToken}")
+            ->putJson("/api/admin/roles/{$rolId}", [
+                'codigo'      => 'UAGD',
+                'nombre'      => 'Coordinador UAGD Actualizado',
+                'descripcion' => 'Permisos actualizados',
+                'permiso_ids' => [$permIds[0]],
+            ])->assertStatus(200);
+
+        $uRes = $this->withHeader('Authorization', "Bearer {$adminToken}")
+            ->postJson('/api/admin/usuarios', [
+                'ci'       => '9911223',
+                'nombre'   => 'Prueba',
+                'apellido' => 'RBAC',
+                'email'    => 'rbac@dedte.uagrm.edu.bo',
+                'password' => '12345678',
+                'rol_id'   => $rolId,
+            ]);
+        $uRes->assertStatus(201);
+        $uId = $uRes->json('id');
+
+        $this->withHeader('Authorization', "Bearer {$adminToken}")
+            ->putJson("/api/admin/usuarios/{$uId}", [
+                'ci'       => '9911223',
+                'nombre'   => 'Prueba Editada',
+                'apellido' => 'RBAC',
+                'email'    => 'rbac@dedte.uagrm.edu.bo',
+                'rol_id'   => $rolId,
+                'estado'   => 'ACTIVO',
+            ])->assertStatus(200);
+
+        $this->withHeader('Authorization', "Bearer {$adminToken}")
+            ->deleteJson("/api/admin/usuarios/{$uId}")
+            ->assertStatus(200);
+
+        $this->withHeader('Authorization', "Bearer {$adminToken}")
+            ->deleteJson("/api/admin/roles/{$rolId}")
+            ->assertStatus(200);
     }
 }

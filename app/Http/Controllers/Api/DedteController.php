@@ -333,6 +333,31 @@ class DedteController extends Controller
         return response()->json(['message' => 'Entorno Moodle registrado correctamente.', 'id' => $id], 201);
     }
 
+    public function entornosUpdate(Request $request, int $id)
+    {
+        if (!DB::table('entornos_moodle')->where('id', $id)->exists()) {
+            return response()->json(['message' => 'El entorno Moodle no existe.'], 404);
+        }
+        $d = $request->validate([
+            'codigo'          => ['required', 'string', 'max:20', "unique:entornos_moodle,codigo,{$id}"],
+            'nombre'          => ['required', 'string', 'max:100'],
+            'tipo'            => ['required', 'in:VIRTUAL,PRESENCIAL,CAPACITACION'],
+            'url_base'        => ['required', 'url', 'max:200'],
+            'version_moodle'  => ['required', 'string', 'max:20'],
+            'estado_conexion' => ['required', 'in:ACTIVO,INACTIVO,MANTENIMIENTO'],
+        ], [
+            'codigo.unique' => 'Ya existe otro entorno Moodle con ese código.',
+            'url_base.url'  => 'La URL base debe ser una dirección web válida.',
+        ]);
+
+        DB::table('entornos_moodle')->where('id', $id)->update(array_merge($d, [
+            'codigo'     => strtoupper($d['codigo']),
+            'updated_at' => now(),
+        ]));
+        $this->registrarBitacora($request, 'ACTUALIZAR_ENTORNO', "Entorno #{$id} ({$d['codigo']})");
+        return response()->json(['message' => 'Entorno Moodle actualizado correctamente.']);
+    }
+
     public function entornosDestroy(Request $request, int $id)
     {
         $enUso = DB::table('aulas_apertura')->where('entorno_id', $id)->exists();
@@ -387,6 +412,47 @@ class DedteController extends Controller
         return response()->json(['message' => 'Aula registrada correctamente.', 'id' => $id], 201);
     }
 
+    public function aperturaUpdate(Request $request, int $id)
+    {
+        if (!DB::table('aulas_apertura')->where('id', $id)->exists()) {
+            return response()->json(['message' => 'El aula seleccionada no existe.'], 404);
+        }
+        $d = $request->validate([
+            'entorno_id'      => ['required', 'integer', 'exists:entornos_moodle,id'],
+            'gestion'         => ['required', 'string', 'max:15'],
+            'facultad'        => ['required', 'string', 'max:100'],
+            'carrera'         => ['required', 'string', 'max:120'],
+            'sigla'           => ['required', 'string', 'max:20'],
+            'grupo'           => ['required', 'string', 'max:10'],
+            'materia'         => ['required', 'string', 'max:150'],
+            'docente_codigo'  => ['required', 'string', 'max:30'],
+            'docente_nombre'  => ['required', 'string', 'max:150'],
+            'formato_curso'   => ['required', 'string', 'max:40'],
+            'estado_apertura' => ['required', 'in:APERTURADA,PENDIENTE,OBSERVADA,CERRADA'],
+        ], [
+            'estado_apertura.in' => 'Estado inválido (APERTURADA, PENDIENTE, OBSERVADA o CERRADA).',
+        ]);
+
+        DB::table('aulas_apertura')->where('id', $id)->update(array_merge($d, [
+            'facultad'   => strtoupper($d['facultad']),
+            'sigla'      => strtoupper($d['sigla']),
+            'grupo'      => strtoupper($d['grupo']),
+            'updated_at' => now(),
+        ]));
+        $this->registrarBitacora($request, 'ACTUALIZAR_AULA', "Aula #{$id} ({$d['sigla']}-{$d['grupo']})");
+        return response()->json(['message' => 'Aula actualizada correctamente.']);
+    }
+
+    public function aperturaDestroy(Request $request, int $id)
+    {
+        if (!DB::table('aulas_apertura')->where('id', $id)->exists()) {
+            return response()->json(['message' => 'El aula seleccionada no existe.'], 404);
+        }
+        DB::table('aulas_apertura')->where('id', $id)->delete();
+        $this->registrarBitacora($request, 'ELIMINAR_AULA', "Aula #{$id}");
+        return response()->json(['message' => 'Aula eliminada correctamente.']);
+    }
+
     // ===================== CU4: MONITOREO ACADÉMICO =====================
     public function monitoreoIndex()
     {
@@ -423,6 +489,44 @@ class DedteController extends Controller
         ]));
         $this->registrarBitacora($request, 'REGISTRAR_MONITOREO', "Monitoreo #{$id} Aula #{$d['aula_id']}");
         return response()->json(['message' => "Monitoreo guardado (Densidad calculada: {$densidad}%).", 'id' => $id], 201);
+    }
+
+    public function monitoreoUpdate(Request $request, int $id)
+    {
+        if (!DB::table('monitoreo_academico')->where('id', $id)->exists()) {
+            return response()->json(['message' => 'El registro de monitoreo no existe.'], 404);
+        }
+        $d = $request->validate([
+            'aula_id'        => ['required', 'integer', 'exists:aulas_apertura,id'],
+            'inscritos'      => ['required', 'integer', 'min:0'],
+            'activos'        => ['required', 'integer', 'min:0', 'lte:inscritos'],
+            'aprobados'      => ['required', 'integer', 'min:0'],
+            'reprobados'     => ['required', 'integer', 'min:0'],
+            'promedio_notas' => ['required', 'numeric', 'min:0', 'max:100'],
+        ], [
+            'activos.lte'        => 'Los estudiantes activos no pueden superar a los inscritos.',
+            'promedio_notas.max' => 'El promedio no puede superar 100 puntos.',
+        ]);
+
+        $capacidad = (float) (DB::table('parametros_sistema')->where('clave', 'CAPACIDAD_ESTANDAR_AULA')->value('valor') ?? 50);
+        $densidad = $capacidad > 0 ? round(($d['inscritos'] * 100) / $capacidad, 2) : 0;
+
+        DB::table('monitoreo_academico')->where('id', $id)->update(array_merge($d, [
+            'densidad_pct' => $densidad,
+            'updated_at'   => now(),
+        ]));
+        $this->registrarBitacora($request, 'ACTUALIZAR_MONITOREO', "Monitoreo #{$id} (Densidad: {$densidad}%)");
+        return response()->json(['message' => "Monitoreo actualizado (Densidad: {$densidad}%)."]);
+    }
+
+    public function monitoreoDestroy(Request $request, int $id)
+    {
+        if (!DB::table('monitoreo_academico')->where('id', $id)->exists()) {
+            return response()->json(['message' => 'El registro de monitoreo no existe.'], 404);
+        }
+        DB::table('monitoreo_academico')->where('id', $id)->delete();
+        $this->registrarBitacora($request, 'ELIMINAR_MONITOREO', "Monitoreo #{$id}");
+        return response()->json(['message' => 'Registro de monitoreo eliminado correctamente.']);
     }
 
     // ===================== CU5: DESERCIÓN Y SEMÁFOROS =====================
@@ -462,6 +566,46 @@ class DedteController extends Controller
         ]));
         $this->registrarBitacora($request, 'EVALUAR_RIESGO', "Riesgo #{$id} Semáforo {$semaforo} ({$tasa}%)");
         return response()->json(['message' => "Riesgo evaluado: {$tasa}% → Semáforo {$semaforo}.", 'id' => $id, 'semaforo' => $semaforo], 201);
+    }
+
+    public function riesgoUpdate(Request $request, int $id)
+    {
+        if (!DB::table('evaluacion_riesgo')->where('id', $id)->exists()) {
+            return response()->json(['message' => 'La evaluación de riesgo no existe.'], 404);
+        }
+        $d = $request->validate([
+            'aula_id'         => ['required', 'integer', 'exists:aulas_apertura,id'],
+            'total_inscritos' => ['required', 'integer', 'min:1'],
+            'retiros'         => ['required', 'integer', 'min:0', 'lte:total_inscritos'],
+            'en_mora'         => ['required', 'integer', 'min:0'],
+            'observacion'     => ['nullable', 'string', 'max:255'],
+        ], [
+            'total_inscritos.min' => 'El total de inscritos debe ser mayor a 0.',
+            'retiros.lte'         => 'Los retiros no pueden superar al total de inscritos.',
+        ]);
+
+        $tasa = round(($d['retiros'] * 100) / $d['total_inscritos'], 2);
+        $uRojo = (float) (DB::table('parametros_sistema')->where('clave', 'UMBRAL_RIESGO_ROJO')->value('valor') ?? 30);
+        $uAmar = (float) (DB::table('parametros_sistema')->where('clave', 'UMBRAL_RIESGO_AMARILLO')->value('valor') ?? 15);
+        $semaforo = $tasa >= $uRojo ? 'ROJO' : ($tasa >= $uAmar ? 'AMARILLO' : 'VERDE');
+
+        DB::table('evaluacion_riesgo')->where('id', $id)->update(array_merge($d, [
+            'tasa_desercion' => $tasa,
+            'semaforo'       => $semaforo,
+            'updated_at'     => now(),
+        ]));
+        $this->registrarBitacora($request, 'ACTUALIZAR_RIESGO', "Riesgo #{$id} → {$semaforo} ({$tasa}%)");
+        return response()->json(['message' => "Evaluación actualizada: {$tasa}% → Semáforo {$semaforo}."]);
+    }
+
+    public function riesgoDestroy(Request $request, int $id)
+    {
+        if (!DB::table('evaluacion_riesgo')->where('id', $id)->exists()) {
+            return response()->json(['message' => 'La evaluación de riesgo no existe.'], 404);
+        }
+        DB::table('evaluacion_riesgo')->where('id', $id)->delete();
+        $this->registrarBitacora($request, 'ELIMINAR_RIESGO', "Riesgo #{$id}");
+        return response()->json(['message' => 'Evaluación de riesgo eliminada correctamente.']);
     }
 
     // ===================== CU7: HISTÓRICOS SEMESTRALES =====================
@@ -507,16 +651,27 @@ class DedteController extends Controller
         ]);
     }
 
-    // ===================== CU1: ADMINISTRACIÓN (USUARIOS, ROLES, PARÁMETROS) =====================
+    // ===================== CU1: ADMINISTRACIÓN (USUARIOS, ROLES/RBAC, PARÁMETROS) =====================
     public function adminData()
     {
         $usuarios = DB::table('usuarios_dedte as u')
             ->join('roles as r', 'r.id', '=', 'u.rol_id')
-            ->select('u.id', 'u.ci', 'u.nombre', 'u.apellido', 'u.email', 'u.telefono', 'u.estado', 'r.codigo as rol_codigo', 'r.nombre as rol_nombre')
+            ->select('u.id', 'u.ci', 'u.nombre', 'u.apellido', 'u.email', 'u.telefono', 'u.estado', 'u.rol_id', 'r.codigo as rol_codigo', 'r.nombre as rol_nombre')
             ->orderBy('u.id')->get();
-        $roles = DB::table('roles')->orderBy('id')->get();
+        $permisos = DB::table('permisos')->orderBy('modulo')->orderBy('id')->get();
+        $asignados = DB::table('rol_permiso')->get()->groupBy('rol_id');
+        $roles = DB::table('roles')->orderBy('id')->get()->map(function ($r) use ($asignados) {
+            $r->permiso_ids = isset($asignados[$r->id]) ? $asignados[$r->id]->pluck('permiso_id')->map(fn ($v) => (int) $v)->values()->all() : [];
+            $r->usuarios_count = DB::table('usuarios_dedte')->where('rol_id', $r->id)->count();
+            return $r;
+        });
         $parametros = DB::table('parametros_sistema')->orderBy('id')->get();
-        return response()->json(['usuarios' => $usuarios, 'roles' => $roles, 'parametros' => $parametros]);
+        return response()->json([
+            'usuarios'   => $usuarios,
+            'roles'      => $roles,
+            'permisos'   => $permisos,
+            'parametros' => $parametros,
+        ]);
     }
 
     public function usuarioStore(Request $request)
@@ -550,6 +705,150 @@ class DedteController extends Controller
         ]);
         $this->registrarBitacora($request, 'CREAR_USUARIO', "Usuario #{$id} ({$d['email']})");
         return response()->json(['message' => 'Usuario creado correctamente.', 'id' => $id], 201);
+    }
+
+    public function usuarioUpdate(Request $request, int $id)
+    {
+        if (!DB::table('usuarios_dedte')->where('id', $id)->exists()) {
+            return response()->json(['message' => 'El usuario seleccionado no existe.'], 404);
+        }
+        $d = $request->validate([
+            'ci'       => ['required', 'string', 'max:20', "unique:usuarios_dedte,ci,{$id}"],
+            'nombre'   => ['required', 'string', 'max:100'],
+            'apellido' => ['required', 'string', 'max:100'],
+            'email'    => ['required', 'email', 'max:120', "unique:usuarios_dedte,email,{$id}"],
+            'password' => ['nullable', 'string', 'min:6'],
+            'rol_id'   => ['required', 'integer', 'exists:roles,id'],
+            'telefono' => ['nullable', 'string', 'max:30'],
+            'estado'   => ['required', 'in:ACTIVO,INACTIVO'],
+        ], [
+            'ci.unique'     => 'Ya existe otro usuario registrado con ese CI.',
+            'email.unique'  => 'Ese correo electrónico ya pertenece a otro usuario.',
+            'password.min'  => 'La contraseña debe tener al menos 6 caracteres.',
+            'rol_id.exists' => 'El rol seleccionado no es válido.',
+            'estado.in'     => 'El estado debe ser ACTIVO o INACTIVO.',
+        ]);
+
+        $payload = [
+            'ci'         => $d['ci'],
+            'nombre'     => $d['nombre'],
+            'apellido'   => $d['apellido'],
+            'email'      => strtolower($d['email']),
+            'rol_id'     => $d['rol_id'],
+            'telefono'   => $d['telefono'] ?? null,
+            'estado'     => $d['estado'],
+            'updated_at' => now(),
+        ];
+        if (!empty($d['password'])) {
+            $payload['password'] = Hash::make($d['password']);
+        }
+        DB::table('usuarios_dedte')->where('id', $id)->update($payload);
+        $this->registrarBitacora($request, 'ACTUALIZAR_USUARIO', "Usuario #{$id} ({$d['email']}) → Rol #{$d['rol_id']} ({$d['estado']})");
+        return response()->json(['message' => 'Usuario actualizado correctamente.']);
+    }
+
+    public function usuarioDestroy(Request $request, int $id)
+    {
+        $actual = $request->attributes->get('auth_user');
+        if ($actual && (int) $actual->id === $id) {
+            return response()->json(['message' => 'No puedes eliminar tu propio usuario mientras tienes la sesión activa.'], 422);
+        }
+        if (!DB::table('usuarios_dedte')->where('id', $id)->exists()) {
+            return response()->json(['message' => 'El usuario seleccionado no existe.'], 404);
+        }
+        DB::table('api_tokens')->where('usuario_id', $id)->delete();
+        DB::table('usuarios_dedte')->where('id', $id)->delete();
+        $this->registrarBitacora($request, 'ELIMINAR_USUARIO', "Usuario #{$id}");
+        return response()->json(['message' => 'Usuario eliminado correctamente.']);
+    }
+
+    public function rolStore(Request $request)
+    {
+        $d = $request->validate([
+            'codigo'       => ['required', 'string', 'max:30', 'unique:roles,codigo'],
+            'nombre'       => ['required', 'string', 'max:80'],
+            'descripcion'  => ['nullable', 'string', 'max:200'],
+            'permiso_ids'  => ['array'],
+            'permiso_ids.*'=> ['integer', 'exists:permisos,id'],
+        ], [
+            'codigo.required' => 'El código del rol es obligatorio.',
+            'codigo.unique'   => 'Ya existe un rol con ese código.',
+            'nombre.required' => 'El nombre del rol es obligatorio.',
+        ]);
+
+        $rolId = DB::table('roles')->insertGetId([
+            'codigo'      => strtoupper(preg_replace('/\s+/', '_', trim($d['codigo']))),
+            'nombre'      => $d['nombre'],
+            'descripcion' => $d['descripcion'] ?? null,
+            'created_at'  => now(),
+            'updated_at'  => now(),
+        ]);
+
+        foreach (array_unique($d['permiso_ids'] ?? []) as $pid) {
+            DB::table('rol_permiso')->insert(['rol_id' => $rolId, 'permiso_id' => $pid]);
+        }
+
+        $this->registrarBitacora($request, 'CREAR_ROL', "Rol #{$rolId} ({$d['codigo']})");
+        return response()->json(['message' => 'Rol y permisos RBAC creados correctamente.', 'id' => $rolId], 201);
+    }
+
+    public function rolUpdate(Request $request, int $id)
+    {
+        $rol = DB::table('roles')->where('id', $id)->first();
+        if (!$rol) {
+            return response()->json(['message' => 'El rol seleccionado no existe.'], 404);
+        }
+        $d = $request->validate([
+            'codigo'       => ['required', 'string', 'max:30', "unique:roles,codigo,{$id}"],
+            'nombre'       => ['required', 'string', 'max:80'],
+            'descripcion'  => ['nullable', 'string', 'max:200'],
+            'permiso_ids'  => ['array'],
+            'permiso_ids.*'=> ['integer', 'exists:permisos,id'],
+        ], [
+            'codigo.unique' => 'Ya existe otro rol con ese código.',
+        ]);
+
+        $codigoFinal = $rol->codigo === 'ADMIN' ? 'ADMIN' : strtoupper(preg_replace('/\s+/', '_', trim($d['codigo'])));
+        DB::table('roles')->where('id', $id)->update([
+            'codigo'      => $codigoFinal,
+            'nombre'      => $d['nombre'],
+            'descripcion' => $d['descripcion'] ?? null,
+            'updated_at'  => now(),
+        ]);
+
+        $permIds = array_unique($d['permiso_ids'] ?? []);
+        if ($rol->codigo === 'ADMIN') {
+            $adminPermId = DB::table('permisos')->where('codigo', 'admin.gestionar')->value('id');
+            if ($adminPermId && !in_array((int) $adminPermId, array_map('intval', $permIds), true)) {
+                $permIds[] = (int) $adminPermId;
+            }
+        }
+
+        DB::table('rol_permiso')->where('rol_id', $id)->delete();
+        foreach ($permIds as $pid) {
+            DB::table('rol_permiso')->insert(['rol_id' => $id, 'permiso_id' => $pid]);
+        }
+
+        $this->registrarBitacora($request, 'ACTUALIZAR_ROL', "Rol #{$id} ({$codigoFinal}) · " . count($permIds) . " permisos");
+        return response()->json(['message' => 'Rol y matriz de permisos actualizados correctamente.']);
+    }
+
+    public function rolDestroy(Request $request, int $id)
+    {
+        $rol = DB::table('roles')->where('id', $id)->first();
+        if (!$rol) {
+            return response()->json(['message' => 'El rol seleccionado no existe.'], 404);
+        }
+        if ($rol->codigo === 'ADMIN') {
+            return response()->json(['message' => 'El rol ADMIN del sistema no puede ser eliminado.'], 422);
+        }
+        if (DB::table('usuarios_dedte')->where('rol_id', $id)->exists()) {
+            return response()->json(['message' => 'No se puede eliminar el rol porque tiene usuarios asignados. Reasígnalos primero.'], 422);
+        }
+        DB::table('rol_permiso')->where('rol_id', $id)->delete();
+        DB::table('roles')->where('id', $id)->delete();
+        $this->registrarBitacora($request, 'ELIMINAR_ROL', "Rol #{$id} ({$rol->codigo})");
+        return response()->json(['message' => 'Rol eliminado correctamente.']);
     }
 
     public function parametroUpdate(Request $request, int $id)
