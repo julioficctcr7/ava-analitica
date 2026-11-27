@@ -32,6 +32,18 @@ aviso() { printf '   \033[33mAVISO\033[0m %s\n' "$*"; }
 falla() { printf '\n\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 
 [ -f "$PAQUETE" ] || falla "No se encontro el paquete $PAQUETE"
+# El home del grupo es la carpeta web: el paquete y este script no deben quedar descargables
+chmod 600 "$PAQUETE" "$0" 2>/dev/null || true
+trap 'rm -f "$PAQUETE" "$0"' EXIT
+
+# El servidor no llega a su propia IP publica (ni web ni PostgreSQL): las pruebas web van por 127.0.0.1
+HOST_WEB="www.tecnoweb.org.bo"
+curl_local() {
+    local r
+    r="$(curl -sk --max-time 30 --resolve "${HOST_WEB}:443:127.0.0.1" --resolve "${HOST_WEB}:80:127.0.0.1" "$@" || true)"
+    [ -n "$r" ] || r="$(curl -sk --max-time 30 "$@" || true)"
+    printf '%s' "$r"
+}
 
 # ---------------------------------------------------------------------------------------------
 paso "1. PHP de consola (Laravel 13 requiere PHP 8.3 o superior)"
@@ -72,13 +84,19 @@ esac
 # ---------------------------------------------------------------------------------------------
 paso "3. Copia de seguridad de una instalacion anterior"
 ENV_ANTERIOR=""
+# Solo se guarda el respaldo mas reciente, con permisos 700 (la carpeta web es el home)
+if [ -d "$APP_DIR" ] || [ -e "$WEB_DIR" ]; then
+    rm -rf "${APP_DIR}"_respaldo_* "$HOME"/proyecto2_web_respaldo_*
+fi
 if [ -d "$APP_DIR" ]; then
-    [ -f "$APP_DIR/.env" ] && ENV_ANTERIOR="$(mktemp)" && cp "$APP_DIR/.env" "$ENV_ANTERIOR"
+    [ -f "$APP_DIR/.env" ] && ENV_ANTERIOR="$(mktemp)" && cp "$APP_DIR/.env" "$ENV_ANTERIOR" && chmod 600 "$ENV_ANTERIOR"
     mv "$APP_DIR" "${APP_DIR}_respaldo_${FECHA}"
+    chmod 700 "${APP_DIR}_respaldo_${FECHA}"
     ok "aplicacion anterior -> ${APP_DIR}_respaldo_${FECHA}"
 fi
 if [ -e "$WEB_DIR" ]; then
     mv "$WEB_DIR" "$HOME/proyecto2_web_respaldo_${FECHA}"
+    chmod 700 "$HOME/proyecto2_web_respaldo_${FECHA}"
     ok "carpeta web anterior -> ~/proyecto2_web_respaldo_${FECHA}"
 fi
 [ -n "$ENV_ANTERIOR" ] || ok "instalacion nueva"
@@ -124,7 +142,7 @@ ok "index.php y .htaccess (RewriteBase ${RUTA_URL}/)"
 PHP_WEB=""
 if command -v curl >/dev/null 2>&1; then
     printf '<?php header("Content-Type: text/plain"); echo PHP_VERSION, "|", (function_exists("posix_geteuid") ? posix_getpwuid(posix_geteuid())["name"] : get_current_user()), "|", (extension_loaded("pdo_pgsql") ? "pgsql" : "sin-pgsql");\n' > "$WEB_DIR/_verificar_php.php"
-    PHP_WEB="$(curl -sk --max-time 20 "$URL_SITIO/_verificar_php.php" || true)"
+    PHP_WEB="$(curl_local "$URL_SITIO/_verificar_php.php")"
     rm -f "$WEB_DIR/_verificar_php.php"
 fi
 USUARIO_WEB=""
@@ -214,12 +232,34 @@ fi
 "$PHP" artisan config:clear >/dev/null
 
 # ---------------------------------------------------------------------------------------------
-paso "9. Base de datos ($DB_HOST / $DB_NAME / esquema $DB_SCHEMA)"
-"$PHP" artisan tinker --execute="
-    \$e = '${DB_SCHEMA}';
-    DB::statement('CREATE SCHEMA IF NOT EXISTS \"'.\$e.'\"');
-    echo 'Conexion OK, esquema '.\$e.PHP_EOL;
-" || falla "No se pudo conectar a PostgreSQL o crear el esquema ${DB_SCHEMA} (revise la contrasena en $APP_DIR/.env)"
+paso "9. Base de datos ($DB_NAME / esquema $DB_SCHEMA)"
+# Desde el propio servidor el puerto publico 5432 rechaza la conexion: se prueba 127.0.0.1, el socket local y el nombre publico
+CANDIDATOS="127.0.0.1 /var/run/postgresql localhost ${DB_HOST}"
+DB_OK=""; AUTH_FALLO=0
+probar_bd() {
+    local h salida err
+    for h in $CANDIDATOS; do
+        sed -i "s#^DB_HOST=.*#DB_HOST=${h}#" "$APP_DIR/.env"
+        salida="$("$PHP" artisan tinker --execute="DB::statement('CREATE SCHEMA IF NOT EXISTS \"${DB_SCHEMA}\"'); echo 'CONEXION_OK';" 2>&1 || true)"
+        if grep -q CONEXION_OK <<<"$salida"; then DB_OK="$h"; return 0; fi
+        if grep -qi 'password authentication failed' <<<"$salida"; then AUTH_FALLO=1; fi
+        err="$(grep -m1 -oE 'SQLSTATE\[[^]]*\][^(]{0,140}' <<<"$salida" || printf '%s' "${salida:0:160}")"
+        aviso "sin conexion por $h: $err"
+    done
+    return 1
+}
+if ! probar_bd; then
+    [ "$AUTH_FALLO" = 1 ] || falla "No se pudo conectar a PostgreSQL desde el servidor (ver avisos de arriba)"
+    printf '   PostgreSQL no acepto la contrasena. Escribala de nuevo: '
+    IFS= read -rs NUEVA_CLAVE; echo
+    [ -n "$NUEVA_CLAVE" ] || falla "La contrasena no puede quedar vacia"
+    NUEVA_CLAVE="$NUEVA_CLAVE" "$PHP" -r '$f = $argv[1]; $v = addcslashes(getenv("NUEVA_CLAVE"), "\\\"\$");
+        file_put_contents($f, preg_replace_callback("/^DB_PASSWORD=.*$/m", fn () => "DB_PASSWORD=\"" . $v . "\"", file_get_contents($f)));' "$APP_DIR/.env"
+    unset NUEVA_CLAVE
+    AUTH_FALLO=0
+    probar_bd || falla "Tampoco conecto con la nueva contrasena (ver avisos de arriba)"
+fi
+ok "conexion a PostgreSQL por $DB_OK; esquema $DB_SCHEMA listo"
 "$PHP" artisan migrate --force --no-interaction
 ROLES="$("$PHP" artisan tinker --execute="echo DB::table('roles')->count();" 2>/dev/null | tail -n1 | tr -dc '0-9' || true)"
 if [ "${ROLES:-0}" = "0" ]; then
@@ -241,14 +281,14 @@ ok "listo"
 # ---------------------------------------------------------------------------------------------
 paso "11. Verificacion"
 if command -v curl >/dev/null 2>&1; then
-    c1="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 30 "$URL_SITIO/")"
-    c2="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 30 -H 'Accept: application/json' "$URL_SITIO/api/auth/me")"
+    c1="$(curl_local -o /dev/null -w '%{http_code}' "$URL_SITIO/")"
+    c2="$(curl_local -o /dev/null -w '%{http_code}' -H 'Accept: application/json' "$URL_SITIO/api/auth/me")"
     [ "$c1" = "200" ] && ok "pagina principal: HTTP $c1" || aviso "pagina principal: HTTP $c1 (revise $APP_DIR/storage/logs/laravel.log)"
     [ "$c2" = "401" ] && ok "API protegida (/api/auth/me sin token): HTTP $c2" || aviso "/api/auth/me devolvio HTTP $c2 (se esperaba 401; si es 404 el .htaccess no se aplica)"
     if [ "$APP_EN_WEB" = 1 ]; then
         URL_APP="${URL_SITIO%/proyecto2}/$(basename "$APP_DIR")"
         for r in ".env" "" "artisan" "storage/logs/laravel.log"; do
-            c3="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 20 "$URL_APP/$r")"
+            c3="$(curl_local -o /dev/null -w '%{http_code}' "$URL_APP/$r")"
             if [ "$c3" = "200" ]; then
                 chmod 700 "$APP_DIR"
                 falla "$URL_APP/$r es visible desde la web (HTTP 200). Se dejo $APP_DIR en 700; vuelva a ejecutar o mueva la aplicacion (APP_DIR=/otra/ruta)."
@@ -260,6 +300,5 @@ else
     aviso "no hay curl en el servidor; abra $URL_SITIO en el navegador"
 fi
 
-rm -f "$PAQUETE"
 printf '\n\033[1;32mInstalacion terminada:\033[0m %s\n' "$URL_SITIO"
 printf 'Aplicacion: %s   Registros: %s/storage/logs/laravel.log\n' "$APP_DIR" "$APP_DIR"
