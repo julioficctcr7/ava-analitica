@@ -27,6 +27,7 @@ DB_PORT="${DB_PORT:-5432}"
 DB_NAME="${DB_NAME:-db_grupo11sa}"
 DB_USER="${DB_USER:-grupo11sa}"
 DB_SCHEMA="${DB_SCHEMA:-proyecto2}"
+MOODLE_PRUEBA="${MOODLE_PRUEBA:-https://gestorava.duckdns.org/moodle}"
 FECHA="$(date +%Y%m%d_%H%M%S)"
 
 paso()  { printf '\n\033[1;34m== %s ==\033[0m\n' "$*"; }
@@ -116,6 +117,11 @@ verificar_sitio() {
         done
         ok "la carpeta $(basename "$APP_DIR") no se ve desde la web (.env, listado, artisan, logs y config)"
     fi
+    # La sincronizacion con Moodle sale DESDE este servidor: se comprueba que llegue al Moodle de pruebas
+    local mo
+    mo="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 20 "${MOODLE_PRUEBA}/webservice/rest/server.php" || true)"
+    if [ "$mo" = "200" ]; then ok "el servidor llega al Moodle de pruebas (${MOODLE_PRUEBA}, Web Services REST)"
+    else aviso "el servidor no llega a ${MOODLE_PRUEBA} (HTTP ${mo:-sin respuesta}): la sincronizacion con Moodle no funcionara desde tecnoweb"; fi
     return "$fallo"
 }
 
