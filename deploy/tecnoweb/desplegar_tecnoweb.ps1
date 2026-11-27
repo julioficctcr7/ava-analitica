@@ -6,6 +6,9 @@
 # Uso (PowerShell, desde cualquier carpeta):
 #   powershell -ExecutionPolicy Bypass -File deploy\tecnoweb\desplegar_tecnoweb.ps1
 #   powershell -ExecutionPolicy Bypass -File deploy\tecnoweb\desplegar_tecnoweb.ps1 -SoloPaquete   # solo arma el .tar.gz
+#   powershell -ExecutionPolicy Bypass -File deploy\tecnoweb\desplegar_tecnoweb.ps1 -UsarPaquete   # sube el .tar.gz ya armado
+#   powershell -ExecutionPolicy Bypass -File deploy\tecnoweb\desplegar_tecnoweb.ps1 -SoloPermisos  # solo permisos (ACL) y verificacion
+# Ejecutelo en una terminal donde ssh pueda leer el teclado (PowerShell o la Terminal de la app abierta por usted).
 #
 # Pasos: 1) compila React (npm run build)  2) copia el proyecto sin node_modules, .git ni .env
 #        3) instala vendor/ de produccion (composer --no-dev)  4) arma proyecto2_paquete.tar.gz
@@ -16,7 +19,8 @@ param(
     [string]$Servidor = 'grupo11sa@www.tecnoweb.org.bo',
     [switch]$SoloPaquete,
     [switch]$SinBuild,
-    [switch]$UsarPaquete   # sube e instala el proyecto2_paquete.tar.gz ya armado (no compila ni ejecuta composer)
+    [switch]$UsarPaquete,  # sube e instala el proyecto2_paquete.tar.gz ya armado (no compila ni ejecuta composer)
+    [switch]$SoloPermisos  # no reinstala: solo vuelve a aplicar los permisos (ACL) y verifica el sitio
 )
 $ErrorActionPreference = 'Stop'
 $raiz = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -25,6 +29,16 @@ $tmp = Join-Path $env:TEMP 'dedte_proyecto2_paquete'
 $paquete = Join-Path $aqui 'proyecto2_paquete.tar.gz'
 
 function Paso($t) { Write-Host "`n== $t ==" -ForegroundColor Cyan }
+
+if ($SoloPermisos) {
+    Paso "Subir el instalador ($Servidor) - escriba la contrasena SSH"
+    & scp (Join-Path $aqui 'instalar_tecnoweb.sh') "${Servidor}:~/"
+    if ($LASTEXITCODE -ne 0) { throw 'Fallo scp' }
+    Paso 'Aplicar permisos y verificar - escriba la contrasena SSH'
+    & ssh -t $Servidor 'bash ~/instalar_tecnoweb.sh --solo-permisos'
+    if ($LASTEXITCODE -ne 0) { throw 'No se pudieron aplicar los permisos (vea los mensajes de arriba)' }
+    return
+}
 
 if ($UsarPaquete) {
     if (-not (Test-Path $paquete)) { throw "No existe $paquete; ejecute el script sin -UsarPaquete" }
