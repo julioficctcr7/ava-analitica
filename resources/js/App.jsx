@@ -92,10 +92,10 @@ export default function App() {
         return () => clearTimeout(t);
     }, [busqueda, session]);
 
-    const iniciarSesion = async (e, credOverride = null) => {
+    const iniciarSesion = async (e) => {
         if (e) e.preventDefault();
         setLoginErr('');
-        const body = credOverride || { email, password };
+        const body = { email, password };
         if (!body.email || !body.password) {
             return setLoginErr('Debe ingresar su correo electrónico y contraseña.');
         }
@@ -132,12 +132,6 @@ export default function App() {
 
     // ===================== PANTALLA DE LOGIN =====================
     if (!session) {
-        const demos = [
-            { label: 'Administrador', email: 'admin@dedte.uagrm.edu.bo' },
-            { label: 'Directivo', email: 'directivo@dedte.uagrm.edu.bo' },
-            { label: 'Analista', email: 'analista@dedte.uagrm.edu.bo' },
-            { label: 'Docente', email: 'docente@dedte.uagrm.edu.bo' },
-        ];
         const rasgos = [
             { icono: BarChart3, texto: 'Indicadores académicos en tiempo real' },
             { icono: Activity, texto: 'Monitoreo de matrícula, rendimiento y deserción' },
@@ -225,26 +219,9 @@ export default function App() {
                                     <LogIn size={16} /> {ingresando ? 'Ingresando…' : 'Iniciar Sesión'}
                                 </button>
                             </form>
-
-                            <div className="mt-8">
-                                <div className="flex items-center gap-3 text-[11px] font-bold uppercase tracking-wider opacity-60">
-                                    <span className="flex-1 border-t" style={{ borderColor: 'var(--border-color)' }} />
-                                    Acceso rápido de demostración
-                                    <span className="flex-1 border-t" style={{ borderColor: 'var(--border-color)' }} />
-                                </div>
-                                <div className="grid grid-cols-2 gap-2 mt-3">
-                                    {demos.map((d) => (
-                                        <button
-                                            key={d.email}
-                                            type="button"
-                                            onClick={() => iniciarSesion(null, { email: d.email, password: '12345678' })}
-                                            className="themed-input px-2 py-2 text-xs font-semibold hover:opacity-80 cursor-pointer"
-                                        >
-                                            {d.label}
-                                        </button>
-                                    ))}
-                                </div>
-                            </div>
+                            <p className="mt-6 text-xs opacity-70">
+                                ¿No tiene cuenta o olvidó su contraseña? Solicítela al Administrador del DEDTE.
+                            </p>
                         </div>
                     </div>
 
