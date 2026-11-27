@@ -6,7 +6,8 @@
 #           (esquema propio para no chocar con las tablas del Proyecto 1, que usa el esquema public)
 #
 # Se ejecuta EN el servidor (lo llama desplegar_tecnoweb.ps1 por SSH):
-#   bash instalar_tecnoweb.sh [~/proyecto2_paquete.tar.gz]
+#   bash instalar_tecnoweb.sh [~/proyecto2_paquete.tar.gz]      instalacion completa
+#   bash instalar_tecnoweb.sh --solo-permisos                    solo vuelve a aplicar los permisos y verifica
 #
 # Organizacion en el servidor:
 #   ~/proyecto2_app            aplicacion Laravel completa (codigo, vendor, .env, storage) FUERA del sitio web
@@ -17,6 +18,8 @@ set -euo pipefail
 GRUPO="grupo11sa"
 RUTA_URL="/inf513/${GRUPO}/proyecto2"
 URL_SITIO="https://www.tecnoweb.org.bo${RUTA_URL}"
+MODO="instalar"
+if [ "${1:-}" = "--solo-permisos" ]; then MODO="permisos"; shift; fi
 PAQUETE="${1:-$HOME/proyecto2_paquete.tar.gz}"
 APP_DIR="${APP_DIR:-$HOME/proyecto2_app}"
 DB_HOST="${DB_HOST:-db.tecnoweb.org.bo}"
@@ -31,10 +34,15 @@ ok()    { printf '   \033[32mOK\033[0m %s\n' "$*"; }
 aviso() { printf '   \033[33mAVISO\033[0m %s\n' "$*"; }
 falla() { printf '\n\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 
-[ -f "$PAQUETE" ] || falla "No se encontro el paquete $PAQUETE"
 # El home del grupo es la carpeta web: el paquete y este script no deben quedar descargables
-chmod 600 "$PAQUETE" "$0" 2>/dev/null || true
-trap 'rm -f "$PAQUETE" "$0"' EXIT
+chmod 600 "$0" 2>/dev/null || true
+if [ "$MODO" = "instalar" ]; then
+    [ -f "$PAQUETE" ] || falla "No se encontro el paquete $PAQUETE"
+    chmod 600 "$PAQUETE"
+    trap 'rm -f "$PAQUETE" "$0"' EXIT
+else
+    trap 'rm -f "$0"' EXIT
+fi
 
 # El servidor no llega a su propia IP publica (ni web ni PostgreSQL): las pruebas web van por 127.0.0.1
 HOST_WEB="www.tecnoweb.org.bo"
@@ -44,6 +52,100 @@ curl_local() {
     [ -n "$r" ] || r="$(curl -sk --max-time 30 "$@" || true)"
     printf '%s' "$r"
 }
+
+# Version de PHP y usuario con el que corre PHP en el servidor web (archivo temporal en la carpeta publica)
+consultar_php_web() {
+    PHP_WEB=""; USUARIO_WEB=""; VER_WEB=""; PG_WEB=""
+    command -v curl >/dev/null 2>&1 || return 0
+    printf '<?php header("Content-Type: text/plain"); echo PHP_VERSION, "|", (function_exists("posix_geteuid") ? posix_getpwuid(posix_geteuid())["name"] : get_current_user()), "|", (extension_loaded("pdo_pgsql") ? "pgsql" : "sin-pgsql");\n' > "$WEB_DIR/_verificar_php.php"
+    chmod 644 "$WEB_DIR/_verificar_php.php"
+    PHP_WEB="$(curl_local "$URL_SITIO/_verificar_php.php")"
+    rm -f "$WEB_DIR/_verificar_php.php"
+    if [[ "$PHP_WEB" =~ ^([0-9]+\.[0-9]+\.[0-9]+)[^|]*\|([^|]*)\|(.*)$ ]]; then
+        VER_WEB="${BASH_REMATCH[1]}"; USUARIO_WEB="${BASH_REMATCH[2]}"; PG_WEB="${BASH_REMATCH[3]}"
+    fi
+}
+
+# Permisos de la aplicacion. Si PHP corre como otro usuario (apache), se le da acceso con ACL (setfacl)
+# y se quita todo acceso al resto de usuarios del servidor: .env y bootstrap/cache/config.php tienen la contrasena de la BD.
+# Solo se tocan archivos propios (los que creo apache en storage quedan protegidos porque nadie mas entra a la carpeta).
+asegurar_permisos() {
+    local web="$1" yo
+    yo="$(id -un)"
+    find "$APP_DIR" -user "$yo" -exec chmod u+rwX {} +
+    if [ -n "$web" ] && [ "$web" = "$yo" ]; then
+        find "$APP_DIR" -user "$yo" -exec chmod go-rwx {} +
+        chmod 600 "$APP_DIR/.env"
+        ok "PHP corre como $yo: $APP_DIR solo accesible por $yo (700, .env 600)"
+        return 0
+    fi
+    if [ -n "$web" ] && command -v setfacl >/dev/null 2>&1 && setfacl -m "u:${web}:r" "$APP_DIR/.env" 2>/dev/null; then
+        find "$APP_DIR" -user "$yo" -exec chmod go-rwx {} +
+        chmod 600 "$APP_DIR/.env"
+        find "$APP_DIR" -user "$yo" -exec setfacl -m "u:${web}:rX" {} +
+        setfacl -m "u:${web}:r" "$APP_DIR/.env"
+        find "$APP_DIR/storage" "$APP_DIR/bootstrap/cache" -user "$yo" -exec setfacl -m "u:${web}:rwX,u:${yo}:rwX" {} +
+        find "$APP_DIR/storage" "$APP_DIR/bootstrap/cache" -type d -user "$yo" -exec setfacl -d -m "u:${web}:rwX,u:${yo}:rwX" {} +
+        ok "permisos con ACL: solo $yo y '$web' pueden entrar a $APP_DIR (.env 600 + lectura para '$web')"
+        return 0
+    fi
+    find "$APP_DIR" -user "$yo" -exec chmod go+rX {} +
+    find "$APP_DIR/storage" "$APP_DIR/bootstrap/cache" -user "$yo" -exec chmod a+rwX {} +
+    chmod 644 "$APP_DIR/.env"
+    aviso "PHP corre como '${web:-desconocido}' y no hay ACL (setfacl): .env queda legible (644) para los usuarios del servidor"
+}
+
+# Pagina 200, API 401, contador de visitas (usa la BD) y la carpeta de la app invisible desde la web
+verificar_sitio() {
+    local c1 c2 c3 v r fallo=0
+    command -v curl >/dev/null 2>&1 || { aviso "no hay curl en el servidor; abra $URL_SITIO en el navegador"; return 0; }
+    c1="$(curl_local -o /dev/null -w '%{http_code}' "$URL_SITIO/")"
+    c2="$(curl_local -o /dev/null -w '%{http_code}' -H 'Accept: application/json' "$URL_SITIO/api/auth/me")"
+    v="$(curl_local -X POST -H 'Accept: application/json' -H 'Content-Type: application/json' -d '{"ruta":"/verificacion-instalador"}' "$URL_SITIO/api/visitas/registrar")"
+    if [ "$c1" = "200" ]; then ok "pagina principal: HTTP $c1"; else aviso "pagina principal: HTTP $c1 (revise $APP_DIR/storage/logs/laravel.log)"; fallo=1; fi
+    if [ "$c2" = "401" ]; then ok "API protegida (/api/auth/me sin token): HTTP $c2"; else aviso "/api/auth/me devolvio HTTP $c2 (se esperaba 401)"; fallo=1; fi
+    if grep -q '"visitas"' <<<"$v"; then ok "la aplicacion web lee y escribe en PostgreSQL (contador de visitas)"; else aviso "el contador de visitas no respondio: ${v:0:160}"; fallo=1; fi
+    if [ "${APP_EN_WEB:-1}" = 1 ]; then
+        URL_APP="${URL_SITIO%/proyecto2}/$(basename "$APP_DIR")"
+        for r in ".env" "" "artisan" "storage/logs/laravel.log" "bootstrap/cache/config.php"; do
+            c3="$(curl_local -o /dev/null -w '%{http_code}' "$URL_APP/$r")"
+            if [ "$c3" = "200" ]; then
+                chmod 700 "$APP_DIR"
+                falla "$URL_APP/$r es visible desde la web (HTTP 200). Se dejo $APP_DIR en 700; vuelva a ejecutar o mueva la aplicacion (APP_DIR=/otra/ruta)."
+            fi
+        done
+        ok "la carpeta $(basename "$APP_DIR") no se ve desde la web (.env, listado, artisan, logs y config)"
+    fi
+    return "$fallo"
+}
+
+buscar_web_dir() {
+    WEB_DIR=""
+    for d in "$HOME/public_html" "$HOME" "/var/www/html/inf513/${GRUPO}" "/var/www/inf513/${GRUPO}" "$HOME/www" "$HOME/html"; do
+        if [ -d "$d/proyecto2" ]; then WEB_DIR="$d/proyecto2"; return 0; fi
+    done
+    return 1
+}
+
+# ---------------------------------------------------------------------------------------------
+if [ "$MODO" = "permisos" ]; then
+    paso "Permisos de $APP_DIR"
+    [ -f "$APP_DIR/.env" ] || falla "No hay una instalacion en $APP_DIR"
+    buscar_web_dir || falla "No se encontro la carpeta publica proyecto2"
+    consultar_php_web
+    [ -n "$USUARIO_WEB" ] || falla "No se pudo saber con que usuario corre PHP en el servidor web (respuesta: ${PHP_WEB:-vacia}); no se cambian permisos"
+    ok "PHP web $VER_WEB corre como '$USUARIO_WEB'"
+    asegurar_permisos "$USUARIO_WEB"
+    paso "Verificacion"
+    if ! verificar_sitio; then
+        aviso "algo dejo de responder: se vuelve a los permisos anteriores (644)"
+        asegurar_permisos ""
+        verificar_sitio || true
+        falla "Los permisos con ACL no funcionaron en este servidor; quedo como antes"
+    fi
+    printf '\n\033[1;32mPermisos listos:\033[0m %s\n' "$URL_SITIO"
+    exit 0
+fi
 
 # ---------------------------------------------------------------------------------------------
 paso "1. PHP de consola (Laravel 13 requiere PHP 8.3 o superior)"
@@ -139,15 +241,8 @@ sed -i "s#^\(\s*\)RewriteEngine On#\1RewriteEngine On\n\1RewriteBase ${RUTA_URL}
 ok "index.php y .htaccess (RewriteBase ${RUTA_URL}/)"
 
 # PHP que usa el servidor web (puede ser distinto del de consola)
-PHP_WEB=""
-if command -v curl >/dev/null 2>&1; then
-    printf '<?php header("Content-Type: text/plain"); echo PHP_VERSION, "|", (function_exists("posix_geteuid") ? posix_getpwuid(posix_geteuid())["name"] : get_current_user()), "|", (extension_loaded("pdo_pgsql") ? "pgsql" : "sin-pgsql");\n' > "$WEB_DIR/_verificar_php.php"
-    PHP_WEB="$(curl_local "$URL_SITIO/_verificar_php.php")"
-    rm -f "$WEB_DIR/_verificar_php.php"
-fi
-USUARIO_WEB=""
-if [[ "$PHP_WEB" =~ ^([0-9]+\.[0-9]+\.[0-9]+)[^|]*\|([^|]*)\|(.*)$ ]]; then
-    VER_WEB="${BASH_REMATCH[1]}"; USUARIO_WEB="${BASH_REMATCH[2]}"; PG_WEB="${BASH_REMATCH[3]}"
+consultar_php_web
+if [ -n "$VER_WEB" ]; then
     "$PHP" -r "exit(version_compare('$VER_WEB', '8.3.0', '>=') ? 0 : 1);" \
         || falla "El servidor web usa PHP $VER_WEB y Laravel 13 necesita 8.3+. Pida al docente PHP 8.3 para /inf513/${GRUPO}."
     [ "$PG_WEB" = "pgsql" ] || falla "El PHP del servidor web no tiene pdo_pgsql"
@@ -204,20 +299,7 @@ fi
 
 # ---------------------------------------------------------------------------------------------
 paso "7. Permisos"
-chmod -R u+rwX "$APP_DIR"
-if [ -n "$USUARIO_WEB" ] && [ "$USUARIO_WEB" = "$(id -un)" ]; then
-    chmod 600 "$APP_DIR/.env"
-    chmod -R go-w "$APP_DIR"
-    chmod 700 "$APP_DIR"
-    ok "PHP corre como $(id -un): $APP_DIR con permisos 700 y .env 600 (Apache no puede servir esos archivos)"
-else
-    # El servidor web corre con otro usuario: necesita leer el codigo y escribir en storage y bootstrap/cache
-    chmod -R go+rX "$APP_DIR"
-    chmod -R a+rwX "$APP_DIR/storage" "$APP_DIR/bootstrap/cache"
-    chmod 644 "$APP_DIR/.env"
-    chmod o+x "$HOME" 2>/dev/null || true
-    aviso "PHP corre como '${USUARIO_WEB:-desconocido}': .env queda legible para ese usuario (644) y storage con escritura"
-fi
+asegurar_permisos "$USUARIO_WEB"
 chmod -R go+rX "$WEB_DIR"
 
 cd "$APP_DIR"
@@ -274,31 +356,12 @@ paso "10. Cache de configuracion y rutas"
 "$PHP" artisan config:cache >/dev/null
 "$PHP" artisan route:cache >/dev/null
 "$PHP" artisan view:cache >/dev/null
-# Los caches los crea la consola: el servidor web debe poder leerlos y reescribirlos
-[ "${USUARIO_WEB:-}" = "$(id -un)" ] || chmod -R a+rwX "$APP_DIR/storage" "$APP_DIR/bootstrap/cache"
-ok "listo"
+# Los caches los crea la consola (config.php lleva la contrasena de la BD): se vuelven a aplicar los permisos
+asegurar_permisos "$USUARIO_WEB"
 
 # ---------------------------------------------------------------------------------------------
 paso "11. Verificacion"
-if command -v curl >/dev/null 2>&1; then
-    c1="$(curl_local -o /dev/null -w '%{http_code}' "$URL_SITIO/")"
-    c2="$(curl_local -o /dev/null -w '%{http_code}' -H 'Accept: application/json' "$URL_SITIO/api/auth/me")"
-    [ "$c1" = "200" ] && ok "pagina principal: HTTP $c1" || aviso "pagina principal: HTTP $c1 (revise $APP_DIR/storage/logs/laravel.log)"
-    [ "$c2" = "401" ] && ok "API protegida (/api/auth/me sin token): HTTP $c2" || aviso "/api/auth/me devolvio HTTP $c2 (se esperaba 401; si es 404 el .htaccess no se aplica)"
-    if [ "$APP_EN_WEB" = 1 ]; then
-        URL_APP="${URL_SITIO%/proyecto2}/$(basename "$APP_DIR")"
-        for r in ".env" "" "artisan" "storage/logs/laravel.log"; do
-            c3="$(curl_local -o /dev/null -w '%{http_code}' "$URL_APP/$r")"
-            if [ "$c3" = "200" ]; then
-                chmod 700 "$APP_DIR"
-                falla "$URL_APP/$r es visible desde la web (HTTP 200). Se dejo $APP_DIR en 700; vuelva a ejecutar o mueva la aplicacion (APP_DIR=/otra/ruta)."
-            fi
-        done
-        ok "la carpeta $(basename "$APP_DIR") no se ve desde la web (.env, listado, artisan y logs)"
-    fi
-else
-    aviso "no hay curl en el servidor; abra $URL_SITIO en el navegador"
-fi
+verificar_sitio || aviso "revise los avisos de arriba"
 
 printf '\n\033[1;32mInstalacion terminada:\033[0m %s\n' "$URL_SITIO"
 printf 'Aplicacion: %s   Registros: %s/storage/logs/laravel.log\n' "$APP_DIR" "$APP_DIR"
