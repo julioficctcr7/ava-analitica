@@ -55,7 +55,8 @@ ok "extensiones pdo_pgsql, mbstring y openssl"
 # ---------------------------------------------------------------------------------------------
 paso "2. Carpeta web del grupo"
 if [ -z "${WEB_BASE:-}" ]; then
-    for d in "$HOME/public_html" "/var/www/html/inf513/${GRUPO}" "/var/www/inf513/${GRUPO}" "$HOME/www" "$HOME/html" "$HOME"; do
+    # En tecnoweb la carpeta web del grupo es el propio home (/home/grupo11sa tiene practica2..5 y proyecto1)
+    for d in "$HOME/public_html" "$HOME" "/var/www/html/inf513/${GRUPO}" "/var/www/inf513/${GRUPO}" "$HOME/www" "$HOME/html"; do
         if [ -d "$d/proyecto1" ] || [ -d "$d/practica2" ] || [ -d "$d/practica3" ]; then WEB_BASE="$d"; break; fi
     done
 fi
@@ -64,7 +65,7 @@ fi
 WEB_DIR="$WEB_BASE/proyecto2"
 ok "carpeta web: $WEB_BASE  ->  $URL_SITIO"
 case "$APP_DIR/" in
-    "$WEB_BASE"/*) APP_EN_WEB=1; aviso "La aplicacion queda dentro de la carpeta web: se protegera con .htaccess (Require all denied)";;
+    "$WEB_BASE"/*) APP_EN_WEB=1; aviso "La aplicacion queda dentro de la carpeta web: se protege con permisos 700 y .htaccess (Require all denied)";;
     *) APP_EN_WEB=0;;
 esac
 
@@ -189,7 +190,8 @@ chmod -R u+rwX "$APP_DIR"
 if [ -n "$USUARIO_WEB" ] && [ "$USUARIO_WEB" = "$(id -un)" ]; then
     chmod 600 "$APP_DIR/.env"
     chmod -R go-w "$APP_DIR"
-    ok "PHP corre como $(id -un): .env solo legible por el grupo11sa"
+    chmod 700 "$APP_DIR"
+    ok "PHP corre como $(id -un): $APP_DIR con permisos 700 y .env 600 (Apache no puede servir esos archivos)"
 else
     # El servidor web corre con otro usuario: necesita leer el codigo y escribir en storage y bootstrap/cache
     chmod -R go+rX "$APP_DIR"
@@ -244,8 +246,15 @@ if command -v curl >/dev/null 2>&1; then
     [ "$c1" = "200" ] && ok "pagina principal: HTTP $c1" || aviso "pagina principal: HTTP $c1 (revise $APP_DIR/storage/logs/laravel.log)"
     [ "$c2" = "401" ] && ok "API protegida (/api/auth/me sin token): HTTP $c2" || aviso "/api/auth/me devolvio HTTP $c2 (se esperaba 401; si es 404 el .htaccess no se aplica)"
     if [ "$APP_EN_WEB" = 1 ]; then
-        c3="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 20 "${URL_SITIO%/proyecto2}/$(basename "$APP_DIR")/.env")"
-        [ "$c3" = "200" ] && falla "El .env es visible desde la web (HTTP 200). Mueva la aplicacion fuera de la carpeta web (APP_DIR=/otra/ruta)." || ok ".env no visible desde la web (HTTP $c3)"
+        URL_APP="${URL_SITIO%/proyecto2}/$(basename "$APP_DIR")"
+        for r in ".env" "" "artisan" "storage/logs/laravel.log"; do
+            c3="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 20 "$URL_APP/$r")"
+            if [ "$c3" = "200" ]; then
+                chmod 700 "$APP_DIR"
+                falla "$URL_APP/$r es visible desde la web (HTTP 200). Se dejo $APP_DIR en 700; vuelva a ejecutar o mueva la aplicacion (APP_DIR=/otra/ruta)."
+            fi
+        done
+        ok "la carpeta $(basename "$APP_DIR") no se ve desde la web (.env, listado, artisan y logs)"
     fi
 else
     aviso "no hay curl en el servidor; abra $URL_SITIO en el navegador"
