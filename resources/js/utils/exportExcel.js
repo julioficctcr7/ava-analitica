@@ -386,6 +386,54 @@ export async function exportarReporteExcel(data, filtros = {}) {
         { width: 14 }, { width: 32 }, { width: 22 }, { width: 11 }, { width: 12 }, { width: 13 }, { width: 13 }, { width: 13 }, { width: 13 }, { width: 42 },
     ];
 
+    // =========================================================================
+    // HOJA 4: FORMATO OFICIAL RendimientoAcadVirtual (DEDTE)
+    // Mismas columnas del reporte del DEDTE: porcentajes sobre inscritos, #REP_0, NPRMAP, NPRMRE y NPRRS0
+    // =========================================================================
+    const ws4 = wb.addWorksheet('Rendimiento DEDTE', { views: [{ showGridLines: true }] });
+    styleHeaderBanner(ws4, 'S', 'REPORTE RENDIMIENTO ACADÉMICO VIRTUAL (FORMATO DEDTE)', 'Columnas del reporte RendimientoAcadVirtual', metaLine);
+    const h4 = ws4.getRow(5);
+    h4.values = ['CARRERA', 'SIGLA-GR', 'MATERIA', 'DOCENTE', 'NIVEL', 'SEMESTRE', '#INSC', '#S/NOT', '%S/NOT', '#APROB', '%APROB',
+        '#REPRO', '%REPRO', '#REP_0', '%REP_0', 'N_PROM', 'NPRMAP', 'NPRMRE', 'NPRRS0'];
+    styleTableHeader(h4);
+    const pctDe = (n, insc) => (insc > 0 ? Math.round((n * 10000) / insc) / 100 : 0);
+    materias.forEach((m, idx) => {
+        const insc = Number(m.inscritos || 0);
+        const r = ws4.getRow(6 + idx);
+        r.values = [
+            m.carrera, `${m.sigla}-${m.grupo}`, m.materia, m.docente_nombre, Number(m.nivel || 0), m.gestion,
+            insc, Number(m.sin_nota || 0), pctDe(Number(m.sin_nota || 0), insc), Number(m.aprobados || 0), pctDe(Number(m.aprobados || 0), insc),
+            Number(m.reprobados || 0), pctDe(Number(m.reprobados || 0), insc), Number(m.rep_cero || 0), pctDe(Number(m.rep_cero || 0), insc),
+            Number(m.promedio_notas || 0), Number(m.promedio_aprobados || 0), Number(m.promedio_reprobados || 0), Number(m.promedio_reprob_sin_cero || 0),
+        ];
+        r.eachCell((cell, colNumber) => {
+            cell.border = THIN_BORDER;
+            cell.font = { name: 'Calibri', size: 10 };
+            if (colNumber >= 7) cell.alignment = { horizontal: 'right' };
+            if ([9, 11, 13, 15].includes(colNumber)) cell.numFmt = '0.00"%"';
+            if (colNumber >= 16) cell.numFmt = '0.00';
+            if (colNumber === 10 || colNumber === 11) cell.font = { name: 'Calibri', size: 10, color: { argb: 'FF2E7D32' }, bold: true };
+            if (colNumber === 12 || colNumber === 13 || colNumber === 14) cell.font = { name: 'Calibri', size: 10, color: { argb: 'FFC62828' }, bold: true };
+        });
+    });
+    // Totales ponderados (Σ sobre Σ inscritos), no suma de porcentajes
+    const t4 = ws4.getRow(6 + materias.length);
+    const suma = (campo) => materias.reduce((acc, m) => acc + Number(m[campo] || 0), 0);
+    const tInsc = suma('inscritos');
+    t4.values = ['TOTAL', '', '', '', '', '', tInsc, suma('sin_nota'), pctDe(suma('sin_nota'), tInsc), suma('aprobados'), pctDe(suma('aprobados'), tInsc),
+        suma('reprobados'), pctDe(suma('reprobados'), tInsc), suma('rep_cero'), pctDe(suma('rep_cero'), tInsc), '', '', '', ''];
+    t4.eachCell((cell, colNumber) => {
+        cell.border = THIN_BORDER;
+        cell.font = { name: 'Calibri', size: 10, bold: true };
+        if ([9, 11, 13, 15].includes(colNumber)) cell.numFmt = '0.00"%"';
+    });
+    ws4.autoFilter = { from: 'A5', to: `S${5 + materias.length}` };
+    ws4.columns = [
+        { width: 30 }, { width: 12 }, { width: 34 }, { width: 26 }, { width: 7 }, { width: 10 },
+        { width: 8 }, { width: 8 }, { width: 9 }, { width: 9 }, { width: 9 }, { width: 9 }, { width: 9 }, { width: 9 }, { width: 9 },
+        { width: 9 }, { width: 9 }, { width: 9 }, { width: 9 },
+    ];
+
     // Descargar archivo nativo .xlsx
     const buffer = await wb.xlsx.writeBuffer();
     const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });

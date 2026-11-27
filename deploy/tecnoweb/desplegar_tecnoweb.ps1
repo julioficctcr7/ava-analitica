@@ -8,6 +8,7 @@
 #   powershell -ExecutionPolicy Bypass -File deploy\tecnoweb\desplegar_tecnoweb.ps1 -SoloPaquete   # solo arma el .tar.gz
 #   powershell -ExecutionPolicy Bypass -File deploy\tecnoweb\desplegar_tecnoweb.ps1 -UsarPaquete   # sube el .tar.gz ya armado
 #   powershell -ExecutionPolicy Bypass -File deploy\tecnoweb\desplegar_tecnoweb.ps1 -SoloPermisos  # solo permisos (ACL) y verificacion
+#   powershell -ExecutionPolicy Bypass -File deploy\tecnoweb\desplegar_tecnoweb.ps1 -SoloVerificar # pruebas en el servidor (sitio, API, BD, Moodle)
 # Ejecutelo en una terminal donde ssh pueda leer el teclado (PowerShell o la Terminal de la app abierta por usted).
 #
 # Pasos: 1) compila React (npm run build)  2) copia el proyecto sin node_modules, .git ni .env
@@ -20,7 +21,8 @@ param(
     [switch]$SoloPaquete,
     [switch]$SinBuild,
     [switch]$UsarPaquete,  # sube e instala el proyecto2_paquete.tar.gz ya armado (no compila ni ejecuta composer)
-    [switch]$SoloPermisos  # no reinstala: solo vuelve a aplicar los permisos (ACL) y verifica el sitio
+    [switch]$SoloPermisos, # no reinstala: solo vuelve a aplicar los permisos (ACL) y verifica el sitio
+    [switch]$SoloVerificar # no reinstala: pruebas del sitio, la API, la BD y la sincronizacion con Moodle
 )
 $ErrorActionPreference = 'Stop'
 $raiz = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -29,6 +31,15 @@ $tmp = Join-Path $env:TEMP 'dedte_proyecto2_paquete'
 $paquete = Join-Path $aqui 'proyecto2_paquete.tar.gz'
 
 function Paso($t) { Write-Host "`n== $t ==" -ForegroundColor Cyan }
+
+if ($SoloVerificar) {
+    Paso "Subir el instalador ($Servidor) - escriba la contrasena SSH"
+    & scp (Join-Path $aqui 'instalar_tecnoweb.sh') "${Servidor}:~/"
+    if ($LASTEXITCODE -ne 0) { throw 'Fallo scp' }
+    Paso 'Pruebas en el servidor - escriba la contrasena SSH'
+    & ssh -t $Servidor 'bash ~/instalar_tecnoweb.sh --solo-verificar'
+    return
+}
 
 if ($SoloPermisos) {
     Paso "Subir el instalador ($Servidor) - escriba la contrasena SSH"

@@ -8,6 +8,7 @@
 # Se ejecuta EN el servidor (lo llama desplegar_tecnoweb.ps1 por SSH):
 #   bash instalar_tecnoweb.sh [~/proyecto2_paquete.tar.gz]      instalacion completa
 #   bash instalar_tecnoweb.sh --solo-permisos                    solo vuelve a aplicar los permisos y verifica
+#   bash instalar_tecnoweb.sh --solo-verificar                   solo pruebas: sitio, API, BD y sincronizacion con Moodle
 #
 # Organizacion en el servidor:
 #   ~/proyecto2_app            aplicacion Laravel completa (codigo, vendor, .env, storage) FUERA del sitio web
@@ -20,6 +21,7 @@ RUTA_URL="/inf513/${GRUPO}/proyecto2"
 URL_SITIO="https://www.tecnoweb.org.bo${RUTA_URL}"
 MODO="instalar"
 if [ "${1:-}" = "--solo-permisos" ]; then MODO="permisos"; shift; fi
+if [ "${1:-}" = "--solo-verificar" ]; then MODO="verificar"; shift; fi
 PAQUETE="${1:-$HOME/proyecto2_paquete.tar.gz}"
 APP_DIR="${APP_DIR:-$HOME/proyecto2_app}"
 DB_HOST="${DB_HOST:-db.tecnoweb.org.bo}"
@@ -132,6 +134,28 @@ buscar_web_dir() {
     done
     return 1
 }
+
+# Sincroniza con Moodle desde el propio servidor: prueba real de la integracion REST (cursos, notas, avance)
+probar_moodle() {
+    local php_cli
+    php_cli="$(command -v php8.4 || command -v php8.3 || command -v php)"
+    paso "Prueba en vivo: sincronización con Moodle desde tecnoweb"
+    if (cd "$APP_DIR" && "$php_cli" artisan dedte:sincronizar); then
+        ok "sincronización con Moodle correcta (ver aulas, estado de apertura y estudiantes en riesgo arriba)"
+    else
+        aviso "la sincronización con Moodle falló: revise el token del entorno y las funciones del servicio en Moodle"
+    fi
+}
+
+# ---------------------------------------------------------------------------------------------
+if [ "$MODO" = "verificar" ]; then
+    paso "Verificación del sitio ($URL_SITIO)"
+    [ -f "$APP_DIR/.env" ] || falla "No hay una instalación en $APP_DIR"
+    verificar_sitio || aviso "revise los avisos de arriba"
+    probar_moodle
+    printf '\n\033[1;32mVerificación terminada:\033[0m %s\n' "$URL_SITIO"
+    exit 0
+fi
 
 # ---------------------------------------------------------------------------------------------
 if [ "$MODO" = "permisos" ]; then
@@ -368,6 +392,7 @@ asegurar_permisos "$USUARIO_WEB"
 # ---------------------------------------------------------------------------------------------
 paso "11. Verificacion"
 verificar_sitio || aviso "revise los avisos de arriba"
+probar_moodle
 
 printf '\n\033[1;32mInstalacion terminada:\033[0m %s\n' "$URL_SITIO"
 printf 'Aplicacion: %s   Registros: %s/storage/logs/laravel.log\n' "$APP_DIR" "$APP_DIR"

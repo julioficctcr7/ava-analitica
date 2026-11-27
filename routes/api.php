@@ -40,6 +40,8 @@ Route::middleware('api.auth')->group(function () {
     Route::post('/monitoreo', [DedteController::class, 'monitoreoStore'])->middleware('permiso:monitoreo.editar');
     Route::put('/monitoreo/{id}', [DedteController::class, 'monitoreoUpdate'])->middleware('permiso:monitoreo.editar');
     Route::delete('/monitoreo/{id}', [DedteController::class, 'monitoreoDestroy'])->middleware('permiso:monitoreo.editar');
+    // Seguimiento del aprendizaje por estudiante (lista de cotejo); el DOCENTE solo ve sus aulas
+    Route::get('/aulas/{id}/seguimiento', [DedteController::class, 'seguimientoAula'])->middleware('permiso:monitoreo.ver');
 
     // CU5: Deserción y Semáforos
     Route::get('/riesgo', [DedteController::class, 'riesgoIndex'])->middleware('permiso:riesgo.ver');

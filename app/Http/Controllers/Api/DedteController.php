@@ -189,10 +189,22 @@ class DedteController extends Controller
             ->leftJoin('monitoreo_academico as m', 'm.id', '=', 'um.id')
             ->leftJoinSub($this->ultimoPorAula('evaluacion_riesgo'), 'ur', 'ur.aula_id', '=', 'a.id')
             ->leftJoin('evaluacion_riesgo as r', 'r.id', '=', 'ur.id')
+            ->leftJoinSub(
+                DB::table('estudiantes_aula')->selectRaw("aula_id, COUNT(*) as est_seguidos, SUM(CASE WHEN estado <> 'AL_DIA' THEN 1 ELSE 0 END) as est_riesgo, AVG(avance_pct) as avance_prom")->groupBy('aula_id'),
+                'ea', 'ea.aula_id', '=', 'a.id'
+            )
             ->select(
                 'a.id', 'a.entorno_id', 'e.codigo as entorno_codigo', 'e.nombre as entorno_nombre',
                 'a.gestion', 'a.facultad', 'a.carrera', 'a.nivel', 'a.sigla', 'a.grupo', 'a.materia',
                 'a.docente_nombre', 'a.formato_curso', 'a.carpeta_pedagogica', 'a.estado_apertura', 'a.tareas_semanales',
+                'a.origen', 'a.moodle_visible', 'a.docente_matriculado', 'a.formato_mosaico', 'a.carpeta_presente',
+                'a.docente_ultimo_acceso', 'a.verificacion', 'a.observacion',
+                DB::raw('COALESCE(m.rep_cero, 0) as rep_cero'),
+                DB::raw('COALESCE(m.promedio_reprobados, 0) as promedio_reprobados'),
+                DB::raw('COALESCE(m.promedio_reprob_sin_cero, 0) as promedio_reprob_sin_cero'),
+                DB::raw('COALESCE(ea.est_seguidos, 0) as est_seguidos'),
+                DB::raw('COALESCE(ea.est_riesgo, 0) as est_riesgo'),
+                DB::raw('ROUND(COALESCE(ea.avance_prom, 0), 1) as avance_prom'),
                 DB::raw('COALESCE(m.inscritos, 0) as inscritos'),
                 DB::raw('COALESCE(m.activos, 0) as activos'),
                 DB::raw('COALESCE(m.aprobados, 0) as aprobados'),
@@ -230,6 +242,21 @@ class DedteController extends Controller
         $this->alcanceDocente($base, $request);
 
         $materias = $base->orderBy('a.carrera')->orderBy('a.sigla')->orderBy('a.grupo')->get();
+
+        // Alerta de docente: sin ingresar al aula en N dias (entrevista DEDTE: 2 semanas)
+        $diasDoc = (int) (DB::table('parametros_sistema')->where('clave', 'DIAS_ALERTA_DOCENTE')->value('valor') ?? 14);
+        $alertasDocentes = [];
+        foreach ($materias as $m) {
+            $m->dias_docente = $m->docente_ultimo_acceso ? (int) now()->diffInDays(\Illuminate\Support\Carbon::parse($m->docente_ultimo_acceso)->startOfDay(), true) : null;
+            $m->docente_inactivo = $m->origen === 'MOODLE' && (bool) $m->docente_matriculado && ($m->dias_docente === null || $m->dias_docente >= $diasDoc);
+            if ($m->docente_inactivo) {
+                $alertasDocentes[] = [
+                    'aula_id' => $m->id, 'sigla' => $m->sigla, 'grupo' => $m->grupo, 'materia' => $m->materia,
+                    'docente' => $m->docente_nombre, 'dias' => $m->dias_docente,
+                ];
+            }
+        }
+        $moodle = $materias->where('origen', 'MOODLE');
 
         $totalAulas    = $materias->count();
         $totalInsc     = (int) $materias->sum('inscritos');
@@ -276,6 +303,26 @@ class DedteController extends Controller
             'semaforo_verde'    => $materias->where('semaforo', 'VERDE')->count(),
             'semaforo_amarillo' => $materias->where('semaforo', 'AMARILLO')->count(),
             'semaforo_rojo'     => $materias->where('semaforo', 'ROJO')->count(),
+            // Indicadores del reporte oficial RendimientoAcadVirtual (DEDTE)
+            'total_rep_cero'    => (int) $materias->sum('rep_cero'),
+            'tasa_rep_cero'     => $totalInsc > 0 ? round(((int) $materias->sum('rep_cero') * 100) / $totalInsc, 2) : 0,
+            'total_sin_nota'    => (int) $materias->sum('sin_nota'),
+            'tasa_sin_nota'     => $totalInsc > 0 ? round(((int) $materias->sum('sin_nota') * 100) / $totalInsc, 2) : 0,
+            'promedio_reprobados'      => round((float) $materias->where('reprobados', '>', 0)->avg('promedio_reprobados'), 1),
+            'promedio_reprob_sin_cero' => round((float) $materias->where('reprobados', '>', 0)->avg('promedio_reprob_sin_cero'), 1),
+            // Control de apertura (CU3) con datos reales de Moodle
+            'aulas_moodle'      => $moodle->count(),
+            'aulas_con_docente' => $moodle->where('docente_matriculado', true)->count(),
+            'aulas_acefalas'    => $moodle->filter(fn ($m) => $m->docente_matriculado !== null && !$m->docente_matriculado)->count(),
+            'aulas_mosaico'     => $moodle->filter(fn ($m) => (bool) $m->formato_mosaico)->count(),
+            'aulas_con_carpeta' => $moodle->filter(fn ($m) => (bool) $m->carpeta_presente)->count(),
+            'aulas_observadas'  => $materias->where('estado_apertura', 'OBSERVADA')->count(),
+            'docentes_inactivos'=> count($alertasDocentes),
+            'dias_alerta_docente' => $diasDoc,
+            // Seguimiento del aprendizaje por estudiante
+            'estudiantes_seguidos' => (int) $materias->sum('est_seguidos'),
+            'estudiantes_riesgo'   => (int) $materias->sum('est_riesgo'),
+            'avance_promedio'      => round((float) $materias->where('est_seguidos', '>', 0)->avg('avance_prom'), 1),
             'total_pagos_bs'    => round((float) DB::table('pagos_transacciones')
                 ->where('estado', 'PAGADO')
                 ->when($this->esDocente($request), fn ($q) => $q->where('usuario_id', $request->attributes->get('auth_user')->id))
@@ -372,7 +419,56 @@ class DedteController extends Controller
             'por_entorno'  => $porEntorno,
             'top_visitas'  => $topVisitas,
             'evolucion'    => $evolucion,
+            'alertas_docentes' => $alertasDocentes,
         ]);
+    }
+
+    // ===================== SEGUIMIENTO DEL APRENDIZAJE POR ESTUDIANTE (lista de cotejo) =====================
+    public function seguimientoAula(Request $request, int $id)
+    {
+        $aula = DB::table('aulas_apertura as a')
+            ->join('entornos_moodle as e', 'e.id', '=', 'a.entorno_id')
+            ->where('a.id', $id)
+            ->select('a.*', 'e.codigo as entorno_codigo', 'e.nombre as entorno_nombre', 'e.url_base')
+            ->first();
+        if (!$aula) {
+            return response()->json(['message' => 'El aula seleccionada no existe.'], 404);
+        }
+        // El docente solo puede ver el seguimiento de sus propias aulas
+        if ($this->esDocente($request) && (int) $aula->docente_id !== (int) $request->attributes->get('auth_user')->id) {
+            return response()->json(['message' => 'Solo puede ver el seguimiento de las aulas que tiene asignadas.'], 403);
+        }
+        unset($aula->ws_token);
+
+        $actividades = DB::table('actividades_aula')->where('aula_id', $id)->orderBy('orden')->get();
+        $estudiantes = DB::table('estudiantes_aula')->where('aula_id', $id)
+            ->orderByRaw("CASE estado WHEN 'SIN_INGRESO' THEN 0 WHEN 'EN_RIESGO' THEN 1 ELSE 2 END")
+            ->orderBy('avance_pct')->orderBy('nombre')->get()
+            ->map(function ($e) {
+                $e->finalizacion = $e->finalizacion ? json_decode($e->finalizacion, true) : null;
+                return $e;
+            });
+
+        $notaDiag = (float) (DB::table('parametros_sistema')->where('clave', 'NOTA_MINIMA_DIAGNOSTICA')->value('valor') ?? 80);
+        $conDiag = $estudiantes->whereNotNull('nota_diagnostica');
+        $resumen = [
+            'estudiantes'      => $estudiantes->count(),
+            'al_dia'           => $estudiantes->where('estado', 'AL_DIA')->count(),
+            'en_riesgo'        => $estudiantes->where('estado', 'EN_RIESGO')->count(),
+            'sin_ingreso'      => $estudiantes->where('estado', 'SIN_INGRESO')->count(),
+            'avance_promedio'  => round((float) $estudiantes->avg('avance_pct'), 1),
+            'diag_rendida'     => $conDiag->count(),
+            'diag_promedio'    => round((float) $conDiag->avg('nota_diagnostica'), 1),
+            'diag_bajo_minimo' => $conDiag->filter(fn ($e) => (float) $e->nota_diagnostica < $notaDiag)->count(),
+            'nota_minima_diag' => $notaDiag,
+            'retos_total'      => (int) ($estudiantes->max('retos_total') ?? 0),
+            'retos_promedio'   => round((float) $estudiantes->avg('retos_entregados'), 1),
+            'actividades'      => $actividades->count(),
+            'actualizado'      => $estudiantes->max('updated_at'),
+        ];
+
+        $this->registrarBitacora($request, 'VER_SEGUIMIENTO', "Aula #{$id} ({$aula->sigla}-{$aula->grupo})");
+        return response()->json(['aula' => $aula, 'resumen' => $resumen, 'actividades' => $actividades, 'estudiantes' => $estudiantes]);
     }
 
     // ===================== CU2: ENTORNOS MOODLE =====================
@@ -610,9 +706,37 @@ class DedteController extends Controller
 
     public function aperturaUpdate(Request $request, int $id)
     {
-        if (!DB::table('aulas_apertura')->where('id', $id)->exists()) {
+        $aula = DB::table('aulas_apertura')->where('id', $id)->first();
+        if (!$aula) {
             return response()->json(['message' => 'El aula seleccionada no existe.'], 404);
         }
+
+        // Aula sincronizada desde Moodle: sus datos los define la programacion academica (DTIC) y se actualizan
+        // al sincronizar. Aqui solo se controla la apertura: estado, observacion, nivel y cuenta docente vinculada.
+        if ($aula->origen === 'MOODLE') {
+            $d = $request->validate([
+                'estado_apertura' => ['required', 'in:APERTURADA,PENDIENTE,OBSERVADA,CERRADA'],
+                'observacion'     => ['nullable', 'string', 'max:255'],
+                'nivel'           => ['nullable', 'integer', 'min:1', 'max:12'],
+                'docente_id'      => ['nullable', 'integer'],
+            ], [
+                'estado_apertura.in' => 'Estado inválido (APERTURADA, PENDIENTE, OBSERVADA o CERRADA).',
+                'observacion.max'    => 'La observación no puede superar 255 caracteres.',
+                'nivel.max'          => 'El nivel debe estar entre 1 y 12.',
+            ]);
+            $this->validarDocenteId(isset($d['docente_id']) ? (int) $d['docente_id'] : null);
+            $cambios = ['estado_apertura' => $d['estado_apertura'], 'observacion' => $d['observacion'] ?? null, 'updated_at' => now()];
+            if (array_key_exists('docente_id', $d)) {
+                $cambios['docente_id'] = $d['docente_id'];
+            }
+            if (!empty($d['nivel'])) {
+                $cambios['nivel'] = (int) $d['nivel'];
+            }
+            DB::table('aulas_apertura')->where('id', $id)->update($cambios);
+            $this->registrarBitacora($request, 'CONTROL_APERTURA', "Aula #{$id} ({$aula->sigla}-{$aula->grupo}) → {$d['estado_apertura']}");
+            return response()->json(['message' => 'Control de apertura actualizado (los demás datos vienen de Moodle).']);
+        }
+
         $d = $request->validate([
             'docente_id'      => ['nullable', 'integer'],
             'entorno_id'      => ['required', 'integer', 'exists:entornos_moodle,id'],
@@ -643,8 +767,12 @@ class DedteController extends Controller
 
     public function aperturaDestroy(Request $request, int $id)
     {
-        if (!DB::table('aulas_apertura')->where('id', $id)->exists()) {
+        $aula = DB::table('aulas_apertura')->where('id', $id)->first();
+        if (!$aula) {
             return response()->json(['message' => 'El aula seleccionada no existe.'], 404);
+        }
+        if ($aula->origen === 'MOODLE') {
+            return response()->json(['message' => 'Esta aula viene de Moodle (programación académica DTIC): no se elimina aquí; márquela como CERRADA si corresponde.'], 422);
         }
         DB::table('aulas_apertura')->where('id', $id)->delete();
         $this->registrarBitacora($request, 'ELIMINAR_AULA', "Aula #{$id}");
@@ -656,8 +784,21 @@ class DedteController extends Controller
     {
         $q = DB::table('monitoreo_academico as m')
             ->join('aulas_apertura as a', 'a.id', '=', 'm.aula_id')
-            ->select('m.*', 'a.sigla', 'a.grupo', 'a.materia', 'a.facultad');
+            ->select('m.*', 'a.sigla', 'a.grupo', 'a.materia', 'a.facultad', 'a.origen as aula_origen');
         return response()->json($this->alcanceDocente($q, $request)->orderByDesc('m.id')->get());
+    }
+
+    /**
+     * Los cortes de un aula vinculada a Moodle salen de la sincronizacion (un corte por dia):
+     * cargarlos a mano mezclaria datos y el Centro de Control mostraria el corte manual.
+     */
+    private function bloquearSiMoodle(int $aulaId, ?object $fila = null)
+    {
+        $origenAula = DB::table('aulas_apertura')->where('id', $aulaId)->value('origen');
+        if ($origenAula === 'MOODLE' || ($fila && ($fila->origen ?? 'MANUAL') === 'MOODLE')) {
+            return response()->json(['message' => 'Esta aula está vinculada a Moodle: sus datos se actualizan con "Sincronizar". El registro manual es solo para aulas sin Moodle.'], 422);
+        }
+        return null;
     }
 
     /** Aprobados + reprobados no pueden superar a los inscritos del corte. */
@@ -685,6 +826,9 @@ class DedteController extends Controller
             'promedio_notas.max' => 'El promedio no puede superar 100 puntos.',
         ]);
         $this->validarRendimiento($d);
+        if ($bloqueo = $this->bloquearSiMoodle((int) $d['aula_id'])) {
+            return $bloqueo;
+        }
 
         $capacidad = (float) (DB::table('parametros_sistema')->where('clave', 'CAPACIDAD_ESTANDAR_AULA')->value('valor') ?? 50);
         $densidad = $capacidad > 0 ? round(($d['inscritos'] * 100) / $capacidad, 2) : 0;
@@ -701,7 +845,8 @@ class DedteController extends Controller
 
     public function monitoreoUpdate(Request $request, int $id)
     {
-        if (!DB::table('monitoreo_academico')->where('id', $id)->exists()) {
+        $fila = DB::table('monitoreo_academico')->where('id', $id)->first();
+        if (!$fila) {
             return response()->json(['message' => 'El registro de monitoreo no existe.'], 404);
         }
         $d = $request->validate([
@@ -716,6 +861,9 @@ class DedteController extends Controller
             'promedio_notas.max' => 'El promedio no puede superar 100 puntos.',
         ]);
         $this->validarRendimiento($d);
+        if ($bloqueo = $this->bloquearSiMoodle((int) $d['aula_id'], $fila)) {
+            return $bloqueo;
+        }
 
         $capacidad = (float) (DB::table('parametros_sistema')->where('clave', 'CAPACIDAD_ESTANDAR_AULA')->value('valor') ?? 50);
         $densidad = $capacidad > 0 ? round(($d['inscritos'] * 100) / $capacidad, 2) : 0;
@@ -743,7 +891,7 @@ class DedteController extends Controller
     {
         $q = DB::table('evaluacion_riesgo as r')
             ->join('aulas_apertura as a', 'a.id', '=', 'r.aula_id')
-            ->select('r.*', 'a.sigla', 'a.grupo', 'a.materia', 'a.facultad');
+            ->select('r.*', 'a.sigla', 'a.grupo', 'a.materia', 'a.facultad', 'a.origen as aula_origen');
         return response()->json($this->alcanceDocente($q, $request)->orderByDesc('r.tasa_desercion')->get());
     }
 
@@ -761,6 +909,9 @@ class DedteController extends Controller
             'en_mora.lte'         => 'Los estudiantes en mora no pueden superar al total de inscritos.',
         ]);
 
+        if ($bloqueo = $this->bloquearSiMoodle((int) $d['aula_id'])) {
+            return $bloqueo;
+        }
         $tasa = round(($d['retiros'] * 100) / $d['total_inscritos'], 2);
         $uRojo = (float) (DB::table('parametros_sistema')->where('clave', 'UMBRAL_RIESGO_ROJO')->value('valor') ?? 30);
         $uAmar = (float) (DB::table('parametros_sistema')->where('clave', 'UMBRAL_RIESGO_AMARILLO')->value('valor') ?? 15);
@@ -779,7 +930,8 @@ class DedteController extends Controller
 
     public function riesgoUpdate(Request $request, int $id)
     {
-        if (!DB::table('evaluacion_riesgo')->where('id', $id)->exists()) {
+        $fila = DB::table('evaluacion_riesgo')->where('id', $id)->first();
+        if (!$fila) {
             return response()->json(['message' => 'La evaluación de riesgo no existe.'], 404);
         }
         $d = $request->validate([
@@ -794,6 +946,9 @@ class DedteController extends Controller
             'en_mora.lte'         => 'Los estudiantes en mora no pueden superar al total de inscritos.',
         ]);
 
+        if ($bloqueo = $this->bloquearSiMoodle((int) $d['aula_id'], $fila)) {
+            return $bloqueo;
+        }
         $tasa = round(($d['retiros'] * 100) / $d['total_inscritos'], 2);
         $uRojo = (float) (DB::table('parametros_sistema')->where('clave', 'UMBRAL_RIESGO_ROJO')->value('valor') ?? 30);
         $uAmar = (float) (DB::table('parametros_sistema')->where('clave', 'UMBRAL_RIESGO_AMARILLO')->value('valor') ?? 15);
@@ -1129,7 +1284,10 @@ class DedteController extends Controller
 
         // Cada parámetro se valida según su tipo: un umbral no numérico rompería el cálculo del semáforo (CU5)
         $reglas = match ($param->clave) {
-            'UMBRAL_RIESGO_AMARILLO', 'UMBRAL_RIESGO_ROJO' => ['required', 'numeric', 'min:0', 'max:100'],
+            'UMBRAL_RIESGO_AMARILLO', 'UMBRAL_RIESGO_ROJO',
+            'NOTA_APROBACION', 'NOTA_SEGUNDA_INSTANCIA',
+            'NOTA_MINIMA_DIAGNOSTICA'                      => ['required', 'numeric', 'min:0', 'max:100'],
+            'DIAS_ALERTA_ESTUDIANTE', 'DIAS_ALERTA_DOCENTE' => ['required', 'integer', 'min:1', 'max:90'],
             'CAPACIDAD_ESTANDAR_AULA'                      => ['required', 'integer', 'min:1', 'max:500'],
             'GESTION_ACTUAL'                               => ['required', 'regex:/^\d{4}-[1-4]$/'],
             default                                        => ['required', 'string', 'max:120'],
@@ -1139,7 +1297,7 @@ class DedteController extends Controller
             'valor.numeric'  => 'El umbral debe ser un número entre 0 y 100.',
             'valor.min'      => 'El valor está por debajo del mínimo permitido.',
             'valor.max'      => 'El valor supera el máximo permitido.',
-            'valor.integer'  => 'La capacidad estándar debe ser un número entero.',
+            'valor.integer'  => 'El valor debe ser un número entero.',
             'valor.regex'    => 'La gestión debe tener el formato AAAA-N (ejemplo: 2026-2).',
         ]);
         $valor = trim((string) $d['valor']);

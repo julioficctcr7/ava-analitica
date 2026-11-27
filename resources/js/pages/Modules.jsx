@@ -36,6 +36,195 @@ function SemaforoBadge({ valor }) {
     );
 }
 
+function EstadoAulaBadge({ valor }) {
+    const estilos = {
+        APERTURADA: { bg: '#dcfce7', color: '#166534' },
+        OBSERVADA: { bg: '#fef9c3', color: '#854d0e' },
+        PENDIENTE: { bg: '#e0e7ff', color: '#3730a3' },
+        CERRADA: { bg: '#e2e8f0', color: '#334155' },
+    }[valor] || { bg: '#e2e8f0', color: '#334155' };
+    return <span className="px-2 py-0.5 rounded-full text-[11px] font-bold whitespace-nowrap" style={{ backgroundColor: estilos.bg, color: estilos.color }}>{valor}</span>;
+}
+
+function OrigenBadge({ valor }) {
+    const moodle = valor === 'MOODLE';
+    return (
+        <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold whitespace-nowrap ${moodle ? 'bg-orange-100 text-orange-800' : 'bg-slate-200 text-slate-700'}`}
+            title={moodle ? 'Sincronizada desde Moodle (programación académica DTIC)' : 'Registrada manualmente (sin Moodle)'}>
+            {moodle ? 'MOODLE' : 'LOCAL'}
+        </span>
+    );
+}
+
+/** Marca de la lista de verificacion: true ✓, false ✗, null sin verificar */
+function Chk({ ok, titulo }) {
+    if (ok === null || ok === undefined) return <span title={`${titulo}: sin verificar`} className="opacity-40 font-bold">?</span>;
+    return ok
+        ? <span title={titulo} className="text-emerald-600 font-extrabold">✓</span>
+        : <span title={`${titulo}: no cumple`} className="text-rose-600 font-extrabold">✗</span>;
+}
+
+const ESTADO_EST = {
+    AL_DIA: { txt: 'Al día', cls: 'bg-emerald-100 text-emerald-800' },
+    EN_RIESGO: { txt: 'En riesgo', cls: 'bg-amber-100 text-amber-800' },
+    SIN_INGRESO: { txt: 'Sin ingreso', cls: 'bg-rose-100 text-rose-800' },
+};
+
+function fechaCorta(v) {
+    if (!v) return '—';
+    const d = new Date(String(v).replace(' ', 'T'));
+    return Number.isNaN(d.getTime()) ? String(v) : d.toLocaleDateString('es-BO', { day: '2-digit', month: '2-digit', year: 'numeric' });
+}
+
+// ===================== SEGUIMIENTO DEL APRENDIZAJE POR ESTUDIANTE (lista de cotejo) =====================
+export function SeguimientoPanel({ aulaId, onClose }) {
+    const [data, setData] = useState(null);
+    const [error, setError] = useState('');
+    const [vista, setVista] = useState('estudiantes');
+    const [filtro, setFiltro] = useState('TODOS');
+
+    useEffect(() => {
+        api.get(`/aulas/${aulaId}/seguimiento`).then((r) => setData(r.data)).catch((e) => setError(extraerError(e)));
+        const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [aulaId]);
+
+    const estudiantes = (data?.estudiantes || []).filter((e) => filtro === 'TODOS' || e.estado === filtro);
+    const r = data?.resumen;
+
+    return (
+        <div className="fixed inset-0 z-50 flex items-start justify-center p-2 sm:p-6 bg-black/50 overflow-y-auto" role="dialog" aria-label="Seguimiento por estudiante" onClick={onClose}>
+            <div className="themed-card w-full max-w-6xl p-4 sm:p-6 space-y-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+                <div className="flex justify-between items-start gap-3">
+                    <div>
+                        <div className="text-[11px] font-bold uppercase tracking-wider opacity-70">Seguimiento del aprendizaje · lista de cotejo</div>
+                        <h2 className="text-lg font-extrabold">
+                            {data ? `${data.aula.sigla}-${data.aula.grupo} · ${data.aula.materia}` : 'Cargando...'}
+                        </h2>
+                        {data && (
+                            <div className="text-xs opacity-75">
+                                {data.aula.gestion} · {data.aula.carrera} · Docente: <strong>{data.aula.docente_nombre}</strong>
+                                {' '}(último acceso: {fechaCorta(data.aula.docente_ultimo_acceso)})
+                            </div>
+                        )}
+                    </div>
+                    <button onClick={onClose} className="px-3 py-1.5 rounded-lg border text-sm font-bold cursor-pointer" style={{ borderColor: 'var(--border-color)' }} aria-label="Cerrar">✕</button>
+                </div>
+
+                {error && <div className="text-red-600 text-sm">{error}</div>}
+                {data && r.estudiantes === 0 && (
+                    <div className="text-sm opacity-80">Esta aula todavía no tiene datos por estudiante. Sincronice el entorno Moodle (Entornos Moodle o Centro de Control).</div>
+                )}
+
+                {data && r.estudiantes > 0 && (
+                    <>
+                        <div className="grid grid-cols-2 md:grid-cols-6 gap-2">
+                            {[
+                                ['Estudiantes', r.estudiantes, ''],
+                                ['Al día', r.al_dia, 'text-emerald-600'],
+                                ['En riesgo', r.en_riesgo, 'text-amber-600'],
+                                ['Sin ingreso', r.sin_ingreso, 'text-rose-600'],
+                                ['Avance promedio', `${r.avance_promedio}%`, 'text-blue-600'],
+                                [`Diagnóstica < ${r.nota_minima_diag}`, `${r.diag_bajo_minimo}/${r.diag_rendida}`, 'text-purple-600'],
+                            ].map(([t, v, c]) => (
+                                <div key={t} className="p-3 rounded-xl border" style={{ borderColor: 'var(--border-color)' }}>
+                                    <div className="text-[11px] opacity-75 font-semibold">{t}</div>
+                                    <div className={`text-xl font-extrabold ${c}`}>{v}</div>
+                                </div>
+                            ))}
+                        </div>
+
+                        <div className="flex flex-wrap justify-between gap-2 items-center">
+                            <div className="flex gap-1.5">
+                                {[['estudiantes', 'Estudiantes'], ['cotejo', 'Lista de cotejo']].map(([id, t]) => (
+                                    <button key={id} onClick={() => setVista(id)} className={`px-3 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${vista === id ? 'btn-primary' : ''}`} style={vista === id ? {} : { borderColor: 'var(--border-color)' }}>{t}</button>
+                                ))}
+                            </div>
+                            <select className="themed-input px-2.5 py-1.5 text-xs" value={filtro} onChange={(e) => setFiltro(e.target.value)} aria-label="Filtrar estudiantes">
+                                <option value="TODOS">Todos los estudiantes</option>
+                                <option value="EN_RIESGO">Solo en riesgo</option>
+                                <option value="SIN_INGRESO">Solo sin ingreso</option>
+                                <option value="AL_DIA">Solo al día</option>
+                            </select>
+                        </div>
+
+                        {vista === 'estudiantes' && (
+                            <div className="overflow-x-auto">
+                                <table className="w-full text-xs">
+                                    <thead className="border-b" style={{ borderColor: 'var(--border-color)' }}>
+                                        <tr className="text-left">
+                                            <th className="p-2">Estudiante</th><th className="p-2">Estado</th><th className="p-2">Último acceso</th>
+                                            <th className="p-2">Avance</th><th className="p-2">Nota</th><th className="p-2">Diagnóstica</th><th className="p-2">Retos</th><th className="p-2">Motivo</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {estudiantes.map((e) => (
+                                            <tr key={e.id} className="border-b" style={{ borderColor: 'var(--border-color)' }}>
+                                                <td className="p-2 font-semibold">{e.nombre}</td>
+                                                <td className="p-2"><span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${ESTADO_EST[e.estado]?.cls}`}>{ESTADO_EST[e.estado]?.txt || e.estado}</span></td>
+                                                <td className="p-2 whitespace-nowrap">{e.dias_sin_acceso === null ? 'Nunca' : `hace ${e.dias_sin_acceso} d`}</td>
+                                                <td className="p-2 min-w-[110px]">
+                                                    <div className="h-2 rounded-full bg-slate-200 overflow-hidden"><div className="h-2 bg-blue-600" style={{ width: `${Math.min(100, e.avance_pct)}%` }} /></div>
+                                                    <div className="text-[10px] opacity-75 mt-0.5">{e.actividades_completadas}/{e.actividades_total} ({e.avance_pct}%)</div>
+                                                </td>
+                                                <td className="p-2 font-bold">{e.nota_final ?? '—'}</td>
+                                                <td className="p-2">{e.nota_diagnostica ?? '—'}</td>
+                                                <td className="p-2">{e.retos_entregados}/{e.retos_total}</td>
+                                                <td className="p-2 opacity-80">{e.motivo || '—'}</td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        )}
+
+                        {vista === 'cotejo' && (
+                            <div className="overflow-x-auto">
+                                <table className="text-[11px] border-collapse">
+                                    <thead>
+                                        <tr>
+                                            <th className="p-2 text-left sticky left-0 z-10" style={{ backgroundColor: 'var(--bg-card)' }}>Estudiante</th>
+                                            {data.actividades.filter((a) => a.con_finalizacion).map((a) => (
+                                                <th key={a.cmid} className="p-1 align-bottom font-semibold" title={`${a.nombre} (${a.modulo})`}>
+                                                    <div className="mx-auto whitespace-nowrap overflow-hidden text-ellipsis max-h-36" style={{ writingMode: 'vertical-rl', transform: 'rotate(180deg)' }}>{a.nombre}</div>
+                                                </th>
+                                            ))}
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {estudiantes.map((e) => (
+                                            <tr key={e.id} className="border-t" style={{ borderColor: 'var(--border-color)' }}>
+                                                <td className="p-2 font-semibold whitespace-nowrap sticky left-0" style={{ backgroundColor: 'var(--bg-card)' }}>{e.nombre}</td>
+                                                {data.actividades.filter((a) => a.con_finalizacion).map((a) => {
+                                                    const st = e.finalizacion ? e.finalizacion[a.cmid] : undefined;
+                                                    const hecho = st >= 1;
+                                                    return (
+                                                        <td key={a.cmid} className="p-1 text-center" title={`${e.nombre} · ${a.nombre}: ${hecho ? (st === 3 ? 'finalizada sin aprobar' : 'finalizada') : 'pendiente'}`}>
+                                                            <span className={`inline-block w-4 h-4 rounded ${hecho ? (st === 3 ? 'bg-amber-500' : 'bg-emerald-500') : 'bg-slate-200'}`} />
+                                                        </td>
+                                                    );
+                                                })}
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                                <div className="text-[11px] opacity-75 mt-2 flex gap-3 flex-wrap">
+                                    <span><span className="inline-block w-3 h-3 rounded bg-emerald-500 align-middle" /> Finalizada</span>
+                                    <span><span className="inline-block w-3 h-3 rounded bg-amber-500 align-middle" /> Finalizada sin aprobar</span>
+                                    <span><span className="inline-block w-3 h-3 rounded bg-slate-200 align-middle" /> Pendiente</span>
+                                    <span>Datos de Moodle: actividades con seguimiento de finalización.</span>
+                                </div>
+                            </div>
+                        )}
+                        <div className="text-[11px] opacity-60">Actualizado: {r.actualizado || '—'} · Se actualiza al sincronizar con Moodle.</div>
+                    </>
+                )}
+            </div>
+        </div>
+    );
+}
+
 // ===================== CU6: CENTRO DE CONTROL Y ANALÍTICA ACADÉMICA DEDTE =====================
 export function DashboardView({ puedeSincronizar = false }) {
     const [data, setData] = useState(null);
@@ -48,6 +237,7 @@ export function DashboardView({ puedeSincronizar = false }) {
     const [syncing, setSyncing] = useState(false);
     const [liveMode, setLiveMode] = useState(false);
     const [syncBanner, setSyncBanner] = useState(null);
+    const [seguimientoId, setSeguimientoId] = useState(null);
 
     const cargar = (f = filtros) => {
         const params = new URLSearchParams();
@@ -62,7 +252,8 @@ export function DashboardView({ puedeSincronizar = false }) {
         try {
             const res = await api.post('/sync-moodle-activos');
             if (!silencioso || res.data.sincronizados > 0) {
-                setSyncBanner({ tipo: 'ok', texto: `${res.data.message} (${res.data.sincronizado_en || new Date().toLocaleTimeString()})` });
+                const avisos = (res.data.resultados || []).flatMap((x) => x.avisos || []);
+                setSyncBanner({ tipo: 'ok', texto: `${res.data.message} (${res.data.sincronizado_en || new Date().toLocaleTimeString()})${avisos.length ? ' · Aviso: ' + [...new Set(avisos)].join(' ') : ''}` });
             }
             cargar(filtros);
         } catch (err) {
@@ -94,7 +285,7 @@ export function DashboardView({ puedeSincronizar = false }) {
         try {
             const { exportarReporteExcel } = await import('../utils/exportExcel');
             await exportarReporteExcel(data, filtros);
-            setSyncBanner({ tipo: 'ok', texto: 'Reporte ejecutivo Excel (.xlsx) generado con 3 hojas, fórmulas y semáforos.' });
+            setSyncBanner({ tipo: 'ok', texto: 'Reporte ejecutivo Excel (.xlsx) generado con 4 hojas: resumen, detalle, alertas y formato oficial DEDTE.' });
         } catch (err) {
             setSyncBanner({ tipo: 'error', texto: 'No se pudo generar el Excel: ' + (err?.message || 'error inesperado') });
         } finally {
@@ -111,7 +302,7 @@ export function DashboardView({ puedeSincronizar = false }) {
 
     const tabs = [
         { id: 'general',    tag: 'GENERAL',  titulo: 'Dashboard General',   sub: `${k.total_inscritos} Est. · ${k.total_aulas} Aulas` },
-        { id: 'bloque1',    tag: 'BLOQUE 1', titulo: 'Apertura Semestre',   sub: `${k.total_aulas} Habilitadas (100%)` },
+        { id: 'bloque1',    tag: 'BLOQUE 1', titulo: 'Apertura Semestre',   sub: k.aulas_moodle > 0 ? `${k.aulas_observadas} observadas · ${k.docentes_inactivos} doc. inactivos` : `${k.total_aulas} registradas` },
         { id: 'bloque2',    tag: 'BLOQUE 2', titulo: 'Población y Carga',   sub: `${k.carga_media} Est./Aula` },
         { id: 'bloque3',    tag: 'BLOQUE 3', titulo: 'Aprobación y Notas',  sub: `${k.tasa_aprobacion}% Aprobados` },
         { id: 'bloque4',    tag: 'BLOQUE 4', titulo: 'Deserción y Alertas', sub: `${k.alertas_7d} Alertas >7d` },
@@ -218,9 +409,9 @@ export function DashboardView({ puedeSincronizar = false }) {
                     <div className="text-[11px] text-amber-700 font-semibold">{k.tasa_segunda_inst}% habilitados</div>
                 </div>
                 <div className="themed-card p-3.5 border-l-4 border-l-purple-600">
-                    <div className="text-[11px] opacity-75 font-semibold">Deserción (#REP_0)</div>
-                    <div className="text-2xl font-extrabold text-purple-600 mt-0.5">{k.total_desercion}</div>
-                    <div className="text-[11px] text-purple-700 font-semibold">{k.alertas_7d} alertas &gt; 7 días</div>
+                    <div className="text-[11px] opacity-75 font-semibold">Reprobados con 0 (#REP_0)</div>
+                    <div className="text-2xl font-extrabold text-purple-600 mt-0.5">{k.total_rep_cero}</div>
+                    <div className="text-[11px] text-purple-700 font-semibold">{k.tasa_rep_cero}% · {k.total_desercion} sin ingreso &gt; 21 d</div>
                 </div>
                 <div className="themed-card p-3.5 border-l-4 border-l-indigo-600">
                     <div className="text-[11px] opacity-75 font-semibold">Promedios (Gen / Ap)</div>
@@ -315,37 +506,60 @@ export function DashboardView({ puedeSincronizar = false }) {
 
             {bloque === 'bloque1' && (
                 <div className="space-y-4">
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div className="themed-card p-3 text-xs opacity-90">
+                        Las aulas las habilita la DTIC desde la programación académica (Res. ICU 053/2023, Art. 56) y llegan por la sincronización con Moodle.
+                        Aquí se <strong>controla</strong> su apertura: visibilidad, docente matriculado, formato mosaico, carpeta pedagógica e ingreso del docente.
+                    </div>
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                         <div className="themed-card p-5">
-                            <div className="text-xs opacity-75">Aulas Habilitadas y Siglas</div>
-                            <div className="text-3xl font-extrabold mt-1">{k.total_aulas}</div>
-                            <div className="text-xs text-emerald-600 font-semibold mt-1">100% programadas por CPD/DTIC</div>
+                            <div className="text-xs opacity-75">Aulas sincronizadas desde Moodle</div>
+                            <div className="text-3xl font-extrabold mt-1">{k.aulas_moodle}<span className="text-base opacity-60"> / {k.total_aulas}</span></div>
+                            <div className="text-xs opacity-70 mt-1">{k.aulas_observadas} observadas en el control</div>
                         </div>
                         <div className="themed-card p-5">
-                            <div className="text-xs opacity-75">Docentes Titulares Matriculados</div>
-                            <div className="text-3xl font-extrabold text-emerald-600 mt-1">{k.total_aulas}</div>
-                            <div className="text-xs opacity-70 mt-1">0 aulas acéfalas en producción</div>
+                            <div className="text-xs opacity-75">Docentes titulares matriculados</div>
+                            <div className="text-3xl font-extrabold text-emerald-600 mt-1">{k.aulas_con_docente}</div>
+                            <div className={`text-xs mt-1 font-semibold ${k.aulas_acefalas > 0 ? 'text-rose-600' : 'opacity-70'}`}>{k.aulas_acefalas} aulas acéfalas</div>
                         </div>
                         <div className="themed-card p-5">
-                            <div className="text-xs opacity-75">Cumplimiento Modelo Mosaico</div>
-                            <div className="text-3xl font-extrabold text-blue-600 mt-1">100%</div>
-                            <div className="text-xs opacity-70 mt-1">Carpetas pedagógicas y candados auditados</div>
+                            <div className="text-xs opacity-75">Modelo mosaico y carpeta</div>
+                            <div className="text-3xl font-extrabold text-blue-600 mt-1">{k.aulas_moodle > 0 ? Math.round((k.aulas_mosaico * 100) / k.aulas_moodle) : 0}%</div>
+                            <div className="text-xs opacity-70 mt-1">{k.aulas_con_carpeta} con carpeta pedagógica</div>
+                        </div>
+                        <div className="themed-card p-5 border-t-4 border-t-rose-600">
+                            <div className="text-xs opacity-75">Docentes sin ingresar (&ge; {k.dias_alerta_docente} días)</div>
+                            <div className="text-3xl font-extrabold text-rose-600 mt-1">{k.docentes_inactivos}</div>
+                            <div className="text-xs opacity-70 mt-1">Alerta para Dirección de Carrera</div>
                         </div>
                     </div>
                     <div className="themed-card overflow-x-auto">
                         <table className="w-full text-xs">
                             <thead className="border-b" style={{ borderColor: 'var(--border-color)' }}>
-                                <tr className="text-left"><th className="p-3">SIGLA - GRUPO</th><th className="p-3">ASIGNATURA</th><th className="p-3">CARRERA</th><th className="p-3">ESTADO AULA</th><th className="p-3">CARPETA PEDAGÓGICA</th><th className="p-3">TEMA MOODLE</th></tr>
+                                <tr className="text-left">
+                                    <th className="p-3">SIGLA - GRUPO</th><th className="p-3">ASIGNATURA</th><th className="p-3">ORIGEN</th><th className="p-3">ESTADO</th>
+                                    <th className="p-3 text-center">VISIBLE</th><th className="p-3 text-center">DOCENTE</th><th className="p-3 text-center">MOSAICO</th><th className="p-3 text-center">CARPETA</th>
+                                    <th className="p-3">ÚLT. ACCESO DOCENTE</th><th className="p-3">VERIFICACIÓN</th>
+                                </tr>
                             </thead>
                             <tbody>
                                 {materias.map((m) => (
                                     <tr key={m.id} className="border-b" style={{ borderColor: 'var(--border-color)' }}>
                                         <td className="p-3 font-bold">{m.sigla}-{m.grupo}</td>
-                                        <td className="p-3">{m.materia}</td>
-                                        <td className="p-3 opacity-80">{m.carrera}</td>
-                                        <td className="p-3"><SemaforoBadge valor="VERDE" /></td>
-                                        <td className="p-3 text-emerald-600 font-bold">✓ {m.carpeta_pedagogica}</td>
-                                        <td className="p-3 text-blue-600 font-semibold">{m.formato_curso}</td>
+                                        <td className="p-3">{m.materia}<div className="text-[10px] opacity-70">{m.carrera}</div></td>
+                                        <td className="p-3"><OrigenBadge valor={m.origen} /></td>
+                                        <td className="p-3"><EstadoAulaBadge valor={m.estado_apertura} /></td>
+                                        {m.origen === 'MOODLE' ? (
+                                            <>
+                                                <td className="p-3 text-center"><Chk ok={m.moodle_visible === null ? null : !!m.moodle_visible} titulo="Visible" /></td>
+                                                <td className="p-3 text-center"><Chk ok={m.docente_matriculado === null ? null : !!m.docente_matriculado} titulo="Docente matriculado" /></td>
+                                                <td className="p-3 text-center"><Chk ok={m.formato_mosaico === null ? null : !!m.formato_mosaico} titulo="Formato mosaico" /></td>
+                                                <td className="p-3 text-center"><Chk ok={m.carpeta_presente === null ? null : !!m.carpeta_presente} titulo="Carpeta pedagógica" /></td>
+                                            </>
+                                        ) : <td colSpan={4} className="p-3 text-center opacity-50">sin datos de Moodle</td>}
+                                        <td className={`p-3 whitespace-nowrap ${m.docente_inactivo ? 'text-rose-600 font-bold' : ''}`}>
+                                            {m.origen !== 'MOODLE' ? '—' : (m.dias_docente === null ? 'Nunca ingresó' : `hace ${m.dias_docente} días`)}
+                                        </td>
+                                        <td className="p-3 opacity-85">{m.verificacion || (m.origen === 'MOODLE' ? '—' : 'Registro manual')}</td>
                                     </tr>
                                 ))}
                             </tbody>
@@ -398,7 +612,29 @@ export function DashboardView({ puedeSincronizar = false }) {
                         <div className="themed-card p-5">
                             <div className="text-xs opacity-75">Nota Promedio Aprobados</div>
                             <div className="text-3xl font-extrabold mt-1">{k.promedio_aprobados}</div>
-                            <div className="text-xs opacity-70 mt-1">Excluye reprobados (#PRMAP)</div>
+                            <div className="text-xs opacity-70 mt-1">Excluye reprobados (NPRMAP)</div>
+                        </div>
+                    </div>
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                        <div className="themed-card p-5">
+                            <div className="text-xs opacity-75">Reprobados con 0 (#REP_0)</div>
+                            <div className="text-3xl font-extrabold text-purple-600 mt-1">{k.total_rep_cero}</div>
+                            <div className="text-xs opacity-70 mt-1">{k.tasa_rep_cero}% de los inscritos</div>
+                        </div>
+                        <div className="themed-card p-5">
+                            <div className="text-xs opacity-75">Sin nota (#S/NOT)</div>
+                            <div className="text-3xl font-extrabold mt-1">{k.total_sin_nota}</div>
+                            <div className="text-xs opacity-70 mt-1">{k.tasa_sin_nota}% de los inscritos</div>
+                        </div>
+                        <div className="themed-card p-5">
+                            <div className="text-xs opacity-75">Promedio de reprobados (NPRMRE)</div>
+                            <div className="text-3xl font-extrabold text-rose-600 mt-1">{k.promedio_reprobados}</div>
+                            <div className="text-xs opacity-70 mt-1">Incluye notas en cero</div>
+                        </div>
+                        <div className="themed-card p-5">
+                            <div className="text-xs opacity-75">Prom. reprobados sin 0 (NPRRS0)</div>
+                            <div className="text-3xl font-extrabold text-amber-600 mt-1">{k.promedio_reprob_sin_cero}</div>
+                            <div className="text-xs opacity-70 mt-1">Reporte RendimientoAcadVirtual DEDTE</div>
                         </div>
                     </div>
 
@@ -445,7 +681,7 @@ export function DashboardView({ puedeSincronizar = false }) {
                         <div className="themed-card p-5 border-t-4 border-t-orange-600">
                             <div className="text-xs font-bold text-orange-700">Riesgo Crítico (&gt;14 días)</div>
                             <div className="text-3xl font-extrabold text-orange-600 mt-1">{k.alertas_14d}</div>
-                            <div className="text-xs opacity-75 mt-1">Abandono táctico (#REP_0)</div>
+                            <div className="text-xs opacity-75 mt-1">Estudiantes en riesgo según Moodle (2 semanas)</div>
                         </div>
                         <div className="themed-card p-5 border-t-4 border-t-rose-600">
                             <div className="text-xs font-bold text-rose-700">Deserción Fáctica (&gt;21 días)</div>
@@ -456,6 +692,28 @@ export function DashboardView({ puedeSincronizar = false }) {
                             <div className="text-xs font-bold text-purple-700">Retiros Formales (#RETMA)</div>
                             <div className="text-3xl font-extrabold text-purple-600 mt-1">{k.retiros_formales}</div>
                             <div className="text-xs opacity-75 mt-1">Índice deserción temprana: {k.tasa_desercion}%</div>
+                        </div>
+                    </div>
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                        <div className="themed-card p-5 space-y-2">
+                            <h3 className="font-bold text-sm">Seguimiento del aprendizaje (por estudiante)</h3>
+                            <div className="flex gap-6 flex-wrap">
+                                <div><div className="text-3xl font-extrabold text-amber-600">{k.estudiantes_riesgo}</div><div className="text-xs opacity-75">en riesgo o sin ingreso de {k.estudiantes_seguidos}</div></div>
+                                <div><div className="text-3xl font-extrabold text-blue-600">{k.avance_promedio}%</div><div className="text-xs opacity-75">avance promedio de actividades</div></div>
+                            </div>
+                            <div className="text-[11px] opacity-70">Abra el detalle de cada aula en Matriz &gt; Estudiantes o en Carga y Notas.</div>
+                        </div>
+                        <div className="themed-card p-5 space-y-2">
+                            <h3 className="font-bold text-sm">Docentes sin ingresar al aula (&ge; {k.dias_alerta_docente} días)</h3>
+                            {(data.alertas_docentes || []).length === 0 && <div className="text-xs opacity-70">Sin alertas de docentes.</div>}
+                            <div className="max-h-52 overflow-y-auto space-y-1.5">
+                                {(data.alertas_docentes || []).map((a) => (
+                                    <div key={a.aula_id} className="flex justify-between gap-2 text-xs p-2 rounded-lg border" style={{ borderColor: 'var(--border-color)' }}>
+                                        <span><strong>{a.sigla}-{a.grupo}</strong> · {a.docente}</span>
+                                        <span className="text-rose-600 font-bold whitespace-nowrap">{a.dias === null ? 'nunca ingresó' : `hace ${a.dias} días`}</span>
+                                    </div>
+                                ))}
+                            </div>
                         </div>
                     </div>
                     <CorrelacionDesercionChart puntos={data.correlacion || []} />
@@ -493,7 +751,8 @@ export function DashboardView({ puedeSincronizar = false }) {
                                 <tr className="text-left">
                                     <th className="p-2.5">SIGLA</th><th className="p-2.5">MATERIA</th><th className="p-2.5">CARRERA</th><th className="p-2.5">NIV.</th>
                                     <th className="p-2.5">INSC.</th><th className="p-2.5">APROB.</th><th className="p-2.5">% APROB.</th><th className="p-2.5">REPR.</th>
-                                    <th className="p-2.5">2DA INST.</th><th className="p-2.5">CERO (DESERC.)</th><th className="p-2.5">PROM. GEN.</th><th className="p-2.5">SEMÁFORO</th>
+                                    <th className="p-2.5">2DA INST.</th><th className="p-2.5">#REP_0</th><th className="p-2.5">S/NOT</th><th className="p-2.5">PROM. GEN.</th>
+                                    <th className="p-2.5">PROM. REPR. SIN 0</th><th className="p-2.5">EN RIESGO</th><th className="p-2.5">SEMÁFORO</th><th className="p-2.5">SEGUIMIENTO</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -510,9 +769,17 @@ export function DashboardView({ puedeSincronizar = false }) {
                                             <td className="p-2.5 font-semibold">{pctAp}%</td>
                                             <td className="p-2.5 font-bold text-rose-600">{m.reprobados}</td>
                                             <td className="p-2.5 font-semibold text-amber-600">{m.segunda_instancia}</td>
-                                            <td className="p-2.5 font-semibold text-purple-600">{m.retiros}</td>
+                                            <td className="p-2.5 font-semibold text-purple-600">{m.rep_cero}</td>
+                                            <td className="p-2.5">{m.sin_nota}</td>
                                             <td className="p-2.5 font-extrabold">{m.promedio_notas}</td>
+                                            <td className="p-2.5">{m.promedio_reprob_sin_cero}</td>
+                                            <td className="p-2.5 font-semibold text-amber-600">{m.est_seguidos > 0 ? `${m.est_riesgo}/${m.est_seguidos}` : '—'}</td>
                                             <td className="p-2.5"><SemaforoBadge valor={m.semaforo} /></td>
+                                            <td className="p-2.5">
+                                                {m.origen === 'MOODLE'
+                                                    ? <button onClick={() => setSeguimientoId(m.id)} className="text-blue-600 font-bold hover:underline cursor-pointer whitespace-nowrap">Estudiantes</button>
+                                                    : <span className="opacity-50">—</span>}
+                                            </td>
                                         </tr>
                                     );
                                 })}
@@ -521,6 +788,8 @@ export function DashboardView({ puedeSincronizar = false }) {
                     </div>
                 </div>
             )}
+
+            {seguimientoId && <SeguimientoPanel aulaId={seguimientoId} onClose={() => setSeguimientoId(null)} />}
 
             {/* Modal Inspector de Asignatura (al hacer clic en cualquier barra de los gráficos) */}
             {materiaSel && (
@@ -636,7 +905,8 @@ export function EntornosView({ puedeEditar }) {
         setBusyId(`sync-${id}`);
         try {
             const res = await api.post(`/entornos/${id}/sync-moodle`);
-            setMsg({ tipo: 'ok', texto: `${res.data.message} · Recarga el Dashboard o activa Tiempo Real para ver los KPIs en vivo.` });
+            const avisos = (res.data.avisos || []).length ? ` · Aviso: ${res.data.avisos.join(' ')}` : '';
+            setMsg({ tipo: 'ok', texto: `${res.data.message}${avisos}` });
             cargar();
         } catch (err) {
             setMsg({ tipo: 'error', texto: extraerError(err) });
@@ -783,8 +1053,8 @@ export function EntornosView({ puedeEditar }) {
 // ===================== CU3: APERTURA E INFRAESTRUCTURA =====================
 export function AperturaView({ puedeEditar }) {
     const empty = {
-        entorno_id: '', gestion: '2026-2', facultad: 'FICCT', carrera: 'Ingeniería en Informática',
-        sigla: '', grupo: '', materia: '', docente_codigo: '', docente_nombre: '', formato_curso: 'MOSAICOS', estado_apertura: 'APERTURADA',
+        entorno_id: '', gestion: '2026-2', facultad: 'FICCT', carrera: '187-3 Ingeniería Informática (FICCT)',
+        sigla: '', grupo: '', materia: '', docente_codigo: '', docente_nombre: '', formato_curso: 'Mosaico (tiles)', estado_apertura: 'APERTURADA',
         docente_id: '',
     };
     const [items, setItems] = useState([]);
@@ -793,6 +1063,9 @@ export function AperturaView({ puedeEditar }) {
     const [msg, setMsg] = useState(null);
     const [editId, setEditId] = useState(null);
     const [form, setForm] = useState(empty);
+    const [control, setControl] = useState(null); // aula de Moodle en edicion: solo estado, observacion, nivel y cuenta docente
+    const [mostrarLocal, setMostrarLocal] = useState(false);
+    const [seguimientoId, setSeguimientoId] = useState(null);
 
     const cargar = () => {
         api.get('/apertura').then((r) => setItems(r.data));
@@ -821,18 +1094,38 @@ export function AperturaView({ puedeEditar }) {
         }
     };
 
+    const guardarControl = async (e) => {
+        e.preventDefault();
+        try {
+            const res = await api.put(`/apertura/${control.id}`, {
+                estado_apertura: control.estado_apertura, observacion: control.observacion || null,
+                nivel: control.nivel ? Number(control.nivel) : null, docente_id: control.docente_id ? Number(control.docente_id) : null,
+            });
+            setMsg({ tipo: 'ok', texto: res.data.message });
+            setControl(null);
+            cargar();
+        } catch (err) {
+            setMsg({ tipo: 'error', texto: extraerError(err) });
+        }
+    };
+
     const iniciarEdicion = (a) => {
+        if (a.origen === 'MOODLE') {
+            setControl({ id: a.id, curso: `${a.sigla}-${a.grupo}`, estado_apertura: a.estado_apertura, observacion: a.observacion || '', nivel: a.nivel || '', docente_id: a.docente_id || '' });
+            return;
+        }
+        setMostrarLocal(true);
         setEditId(a.id);
         setForm({
             entorno_id: a.entorno_id, gestion: a.gestion, facultad: a.facultad, carrera: a.carrera,
             sigla: a.sigla, grupo: a.grupo, materia: a.materia, docente_codigo: a.docente_codigo,
-            docente_nombre: a.docente_nombre, formato_curso: a.formato_curso || 'MOSAICOS', estado_apertura: a.estado_apertura,
+            docente_nombre: a.docente_nombre, formato_curso: a.formato_curso || 'Mosaico (tiles)', estado_apertura: a.estado_apertura,
             docente_id: a.docente_id || '',
         });
     };
 
     const eliminar = async (id) => {
-        if (!window.confirm('¿Seguro que deseas eliminar esta aula virtual?')) return;
+        if (!window.confirm('¿Seguro que deseas eliminar esta aula registrada manualmente?')) return;
         try {
             const res = await api.delete(`/apertura/${id}`);
             setMsg({ tipo: 'ok', texto: res.data.message });
@@ -843,76 +1136,122 @@ export function AperturaView({ puedeEditar }) {
         }
     };
 
+    const observadas = items.filter((a) => a.estado_apertura === 'OBSERVADA').length;
+    const deMoodle = items.filter((a) => a.origen === 'MOODLE').length;
+
     return (
         <div className="space-y-5">
-            <h1 className="text-2xl font-extrabold">Reporte de Apertura e Infraestructura de Aulas (CU3)</h1>
+            <h1 className="text-2xl font-extrabold">Control de Apertura de Aulas (CU3)</h1>
+            <div className="themed-card p-4 text-sm space-y-1">
+                <p>
+                    Las aulas virtuales las habilita la <strong>DTIC automáticamente</strong> desde la programación académica (Res. ICU 053/2023, Art. 56)
+                    y llegan a este sistema al <strong>sincronizar con Moodle</strong>. Aquí se controla que cada aula esté visible, con docente matriculado,
+                    en formato mosaico y con su carpeta pedagógica.
+                </p>
+                <p className="text-xs opacity-75">{deMoodle} aulas desde Moodle · {items.length - deMoodle} registradas a mano · {observadas} observadas</p>
+            </div>
             <AlertBanner msg={msg} onClose={() => setMsg(null)} />
 
-            {puedeEditar && (
-                <form onSubmit={guardar} className="themed-card p-5 grid grid-cols-1 md:grid-cols-4 gap-3">
-                    <select className="themed-input px-3 py-2 text-sm" value={form.entorno_id} onChange={(e) => setForm({ ...form, entorno_id: e.target.value })} required>
-                        {entornos.map((en) => <option key={en.id} value={en.id}>{en.codigo} - {en.nombre}</option>)}
+            {puedeEditar && control && (
+                <form onSubmit={guardarControl} className="themed-card p-5 grid grid-cols-1 md:grid-cols-5 gap-3 border-2" style={{ borderColor: 'var(--accent)' }}>
+                    <div className="md:col-span-5 text-sm font-bold">Control de apertura · {control.curso} <span className="font-normal opacity-70">(los datos del curso vienen de Moodle)</span></div>
+                    <select className="themed-input px-3 py-2 text-sm" value={control.estado_apertura} onChange={(e) => setControl({ ...control, estado_apertura: e.target.value })} aria-label="Estado de apertura">
+                        <option value="APERTURADA">APERTURADA</option><option value="OBSERVADA">OBSERVADA</option><option value="PENDIENTE">PENDIENTE</option><option value="CERRADA">CERRADA</option>
                     </select>
-                    <input className="themed-input px-3 py-2 text-sm" placeholder="Gestión (2026-2)" value={form.gestion} onChange={(e) => setForm({ ...form, gestion: e.target.value })} required />
-                    <input className="themed-input px-3 py-2 text-sm" placeholder="Facultad (FICCT)" value={form.facultad} onChange={(e) => setForm({ ...form, facultad: e.target.value })} required />
-                    <input className="themed-input px-3 py-2 text-sm" placeholder="Carrera" value={form.carrera} onChange={(e) => setForm({ ...form, carrera: e.target.value })} required />
-                    <input className="themed-input px-3 py-2 text-sm" placeholder="Sigla (INF413)" value={form.sigla} onChange={(e) => setForm({ ...form, sigla: e.target.value })} required />
-                    <input className="themed-input px-3 py-2 text-sm" placeholder="Grupo (SA)" value={form.grupo} onChange={(e) => setForm({ ...form, grupo: e.target.value })} required />
-                    <input className="themed-input px-3 py-2 text-sm" placeholder="Materia" value={form.materia} onChange={(e) => setForm({ ...form, materia: e.target.value })} required />
-                    <input className="themed-input px-3 py-2 text-sm" placeholder="Cód. Docente" value={form.docente_codigo} onChange={(e) => setForm({ ...form, docente_codigo: e.target.value })} required />
-                    <input className="themed-input px-3 py-2 text-sm md:col-span-2" placeholder="Nombre del Docente" value={form.docente_nombre} onChange={(e) => setForm({ ...form, docente_nombre: e.target.value })} required />
-                    <select className="themed-input px-3 py-2 text-sm" value={form.docente_id} onChange={(e) => setForm({ ...form, docente_id: e.target.value })} title="Cuenta DOCENTE que podrá ver esta aula">
+                    <input className="themed-input px-3 py-2 text-sm" type="number" min="1" max="12" placeholder="Nivel (semestre)" value={control.nivel} onChange={(e) => setControl({ ...control, nivel: e.target.value })} />
+                    <select className="themed-input px-3 py-2 text-sm" value={control.docente_id} onChange={(e) => setControl({ ...control, docente_id: e.target.value })} title="Cuenta DOCENTE que podrá ver esta aula">
                         <option value="">Sin cuenta docente vinculada</option>
                         {docentes.map((dc) => <option key={dc.id} value={dc.id}>{dc.nombre} {dc.apellido} (CI {dc.ci})</option>)}
                     </select>
-                    <select className="themed-input px-3 py-2 text-sm" value={form.estado_apertura} onChange={(e) => setForm({ ...form, estado_apertura: e.target.value })}>
-                        <option value="APERTURADA">APERTURADA</option><option value="PENDIENTE">PENDIENTE</option><option value="OBSERVADA">OBSERVADA</option><option value="CERRADA">CERRADA</option>
-                    </select>
-                    <div className="flex gap-2">
-                        <button type="submit" className="btn-primary px-4 py-2 text-sm font-bold flex-1 cursor-pointer">
-                            {editId ? 'Actualizar' : 'Registrar Aula'}
-                        </button>
-                        {editId && (
-                            <button type="button" onClick={() => { setEditId(null); setForm((f) => ({ ...empty, entorno_id: f.entorno_id })); }} className="px-3 py-2 text-xs rounded-lg border cursor-pointer" style={{ borderColor: 'var(--border-color)' }}>
-                                ✕
-                            </button>
-                        )}
+                    <input className="themed-input px-3 py-2 text-sm md:col-span-2" maxLength={255} placeholder="Observación del analista" value={control.observacion} onChange={(e) => setControl({ ...control, observacion: e.target.value })} />
+                    <div className="flex gap-2 md:col-span-5">
+                        <button type="submit" className="btn-primary px-4 py-2 text-sm font-bold cursor-pointer">Guardar control</button>
+                        <button type="button" onClick={() => setControl(null)} className="px-3 py-2 text-xs rounded-lg border cursor-pointer" style={{ borderColor: 'var(--border-color)' }}>Cancelar</button>
                     </div>
                 </form>
+            )}
+
+            {puedeEditar && (
+                <div className="themed-card p-4">
+                    <button type="button" onClick={() => setMostrarLocal((v) => !v)} className="text-sm font-bold cursor-pointer" style={{ color: 'var(--accent)' }} aria-expanded={mostrarLocal}>
+                        {mostrarLocal ? '▾' : '▸'} {editId ? 'Editar aula registrada a mano' : 'Registrar aula sin Moodle (excepción)'}
+                    </button>
+                    {mostrarLocal && (
+                        <form onSubmit={guardar} className="mt-3 grid grid-cols-1 md:grid-cols-4 gap-3">
+                            <select className="themed-input px-3 py-2 text-sm" value={form.entorno_id} onChange={(e) => setForm({ ...form, entorno_id: e.target.value })} required>
+                                {entornos.map((en) => <option key={en.id} value={en.id}>{en.codigo} - {en.nombre}</option>)}
+                            </select>
+                            <input className="themed-input px-3 py-2 text-sm" placeholder="Gestión (2026-2)" value={form.gestion} onChange={(e) => setForm({ ...form, gestion: e.target.value })} required />
+                            <input className="themed-input px-3 py-2 text-sm" placeholder="Facultad (FICCT)" value={form.facultad} onChange={(e) => setForm({ ...form, facultad: e.target.value })} required />
+                            <input className="themed-input px-3 py-2 text-sm" placeholder="Carrera" value={form.carrera} onChange={(e) => setForm({ ...form, carrera: e.target.value })} required />
+                            <input className="themed-input px-3 py-2 text-sm" placeholder="Sigla (INF413)" value={form.sigla} onChange={(e) => setForm({ ...form, sigla: e.target.value })} required />
+                            <input className="themed-input px-3 py-2 text-sm" placeholder="Grupo (SA)" value={form.grupo} onChange={(e) => setForm({ ...form, grupo: e.target.value })} required />
+                            <input className="themed-input px-3 py-2 text-sm" placeholder="Materia" value={form.materia} onChange={(e) => setForm({ ...form, materia: e.target.value })} required />
+                            <input className="themed-input px-3 py-2 text-sm" placeholder="Cód. Docente" value={form.docente_codigo} onChange={(e) => setForm({ ...form, docente_codigo: e.target.value })} required />
+                            <input className="themed-input px-3 py-2 text-sm md:col-span-2" placeholder="Nombre del Docente" value={form.docente_nombre} onChange={(e) => setForm({ ...form, docente_nombre: e.target.value })} required />
+                            <select className="themed-input px-3 py-2 text-sm" value={form.docente_id} onChange={(e) => setForm({ ...form, docente_id: e.target.value })} title="Cuenta DOCENTE que podrá ver esta aula">
+                                <option value="">Sin cuenta docente vinculada</option>
+                                {docentes.map((dc) => <option key={dc.id} value={dc.id}>{dc.nombre} {dc.apellido} (CI {dc.ci})</option>)}
+                            </select>
+                            <select className="themed-input px-3 py-2 text-sm" value={form.estado_apertura} onChange={(e) => setForm({ ...form, estado_apertura: e.target.value })}>
+                                <option value="APERTURADA">APERTURADA</option><option value="PENDIENTE">PENDIENTE</option><option value="OBSERVADA">OBSERVADA</option><option value="CERRADA">CERRADA</option>
+                            </select>
+                            <div className="flex gap-2">
+                                <button type="submit" className="btn-primary px-4 py-2 text-sm font-bold flex-1 cursor-pointer">{editId ? 'Actualizar' : 'Registrar aula'}</button>
+                                {editId && (
+                                    <button type="button" onClick={() => { setEditId(null); setForm((f) => ({ ...empty, entorno_id: f.entorno_id })); }} className="px-3 py-2 text-xs rounded-lg border cursor-pointer" style={{ borderColor: 'var(--border-color)' }}>✕</button>
+                                )}
+                            </div>
+                        </form>
+                    )}
+                </div>
             )}
 
             <div className="themed-card overflow-x-auto">
                 <table className="w-full text-sm">
                     <thead className="border-b" style={{ borderColor: 'var(--border-color)' }}>
                         <tr className="text-left">
-                            <th className="p-3">Entorno</th><th className="p-3">Gestión</th><th className="p-3">Facultad</th><th className="p-3">Curso</th><th className="p-3">Materia</th><th className="p-3">Docente</th><th className="p-3">Estado</th>
-                            {puedeEditar && <th className="p-3">Acciones</th>}
+                            <th className="p-3">Curso</th><th className="p-3">Materia</th><th className="p-3">Gestión</th><th className="p-3">Docente</th>
+                            <th className="p-3 text-center" title="Visible · Docente · Mosaico · Carpeta">Control</th><th className="p-3">Estado</th><th className="p-3">Verificación</th><th className="p-3">Acciones</th>
                         </tr>
                     </thead>
                     <tbody>
                         {items.map((a) => (
-                            <tr key={a.id} className="border-b" style={{ borderColor: 'var(--border-color)' }}>
-                                <td className="p-3 font-bold">{a.entorno_codigo}</td>
+                            <tr key={a.id} className="border-b align-top" style={{ borderColor: 'var(--border-color)' }}>
+                                <td className="p-3 font-bold whitespace-nowrap">{a.sigla}-{a.grupo}<div className="mt-1"><OrigenBadge valor={a.origen} /></div></td>
+                                <td className="p-3">{a.materia}<div className="text-[11px] opacity-70">{a.entorno_codigo} · {a.carrera}</div></td>
                                 <td className="p-3">{a.gestion}</td>
-                                <td className="p-3">{a.facultad}</td>
-                                <td className="p-3 font-semibold">{a.sigla}-{a.grupo}</td>
-                                <td className="p-3">{a.materia}</td>
                                 <td className="p-3">
                                     {a.docente_nombre}
+                                    {a.origen === 'MOODLE' && <span className="block text-[10px] opacity-70">Último acceso: {a.docente_ultimo_acceso ? fechaCorta(a.docente_ultimo_acceso) : 'nunca'}</span>}
                                     {a.docente_cuenta && <span className="block text-[10px] opacity-70">Cuenta: {a.docente_cuenta}</span>}
                                 </td>
-                                <td className="p-3">{a.estado_apertura}</td>
-                                {puedeEditar && (
-                                    <td className="p-3 space-x-3 whitespace-nowrap">
-                                        <button onClick={() => iniciarEdicion(a)} className="text-blue-600 text-xs font-bold hover:underline cursor-pointer">Editar</button>
-                                        <button onClick={() => eliminar(a.id)} className="text-red-600 text-xs font-bold hover:underline cursor-pointer">Eliminar</button>
-                                    </td>
-                                )}
+                                <td className="p-3 text-center whitespace-nowrap space-x-1.5 text-base">
+                                    {a.origen === 'MOODLE' ? (
+                                        <>
+                                            <Chk ok={a.moodle_visible === null ? null : !!a.moodle_visible} titulo="Visible en Moodle" />
+                                            <Chk ok={a.docente_matriculado === null ? null : !!a.docente_matriculado} titulo="Docente matriculado" />
+                                            <Chk ok={a.formato_mosaico === null ? null : !!a.formato_mosaico} titulo="Formato mosaico" />
+                                            <Chk ok={a.carpeta_presente === null ? null : !!a.carpeta_presente} titulo="Carpeta pedagógica" />
+                                        </>
+                                    ) : <span className="text-xs opacity-50">—</span>}
+                                </td>
+                                <td className="p-3"><EstadoAulaBadge valor={a.estado_apertura} /></td>
+                                <td className="p-3 text-xs">
+                                    {a.verificacion || (a.origen === 'MOODLE' ? '—' : 'Registro manual')}
+                                    {a.observacion && <span className="block mt-1 opacity-75">Obs.: {a.observacion}</span>}
+                                </td>
+                                <td className="p-3 space-x-3 whitespace-nowrap">
+                                    {a.origen === 'MOODLE' && <button onClick={() => setSeguimientoId(a.id)} className="text-emerald-700 text-xs font-bold hover:underline cursor-pointer">Estudiantes</button>}
+                                    {puedeEditar && <button onClick={() => iniciarEdicion(a)} className="text-blue-600 text-xs font-bold hover:underline cursor-pointer">{a.origen === 'MOODLE' ? 'Controlar' : 'Editar'}</button>}
+                                    {puedeEditar && a.origen !== 'MOODLE' && <button onClick={() => eliminar(a.id)} className="text-red-600 text-xs font-bold hover:underline cursor-pointer">Eliminar</button>}
+                                </td>
                             </tr>
                         ))}
                     </tbody>
                 </table>
             </div>
+            {seguimientoId && <SeguimientoPanel aulaId={seguimientoId} onClose={() => setSeguimientoId(null)} />}
         </div>
     );
 }
@@ -929,11 +1268,14 @@ export function MonitoreoView({ puedeEditar }) {
     const cargar = () => {
         api.get('/monitoreo').then((r) => setItems(r.data));
         api.get('/apertura').then((r) => {
-            setAulas(r.data);
-            if (r.data[0] && !form.aula_id) setForm((f) => ({ ...f, aula_id: r.data[0].id }));
+            // Las aulas de Moodle se actualizan al sincronizar: el registro manual es solo para aulas locales
+            const locales = r.data.filter((a) => a.origen !== 'MOODLE');
+            setAulas(locales);
+            if (locales[0] && !form.aula_id) setForm((f) => ({ ...f, aula_id: locales[0].id }));
         }).catch(() => {});
     };
     useEffect(() => { cargar(); }, []);
+    const [seguimientoId, setSeguimientoId] = useState(null);
 
     const guardar = async (e) => {
         e.preventDefault();
@@ -981,9 +1323,10 @@ export function MonitoreoView({ puedeEditar }) {
     return (
         <div className="space-y-5">
             <h1 className="text-2xl font-extrabold">Monitoreo de Matrícula, Densidad y Rendimiento (CU4)</h1>
+            <p className="text-sm opacity-80">Los cortes de las aulas de Moodle se generan al sincronizar (uno por día). Use <strong>Estudiantes</strong> para ver el avance de cada estudiante y la lista de cotejo.</p>
             <AlertBanner msg={msg} onClose={() => setMsg(null)} />
 
-            {puedeEditar && (
+            {puedeEditar && aulas.length > 0 && (
                 <form onSubmit={guardar} className="themed-card p-5 grid grid-cols-2 md:grid-cols-8 gap-3">
                     <select className="themed-input px-3 py-2 text-sm col-span-2" value={form.aula_id} onChange={(e) => setForm({ ...form, aula_id: e.target.value })}>
                         {aulas.map((a) => <option key={a.id} value={a.id}>{a.sigla}-{a.grupo} ({a.materia})</option>)}
@@ -1008,32 +1351,36 @@ export function MonitoreoView({ puedeEditar }) {
                 <table className="w-full text-sm">
                     <thead className="border-b" style={{ borderColor: 'var(--border-color)' }}>
                         <tr className="text-left">
-                            <th className="p-3">Curso</th><th className="p-3">Facultad</th><th className="p-3">Inscritos</th><th className="p-3">Activos</th><th className="p-3">Aprob.</th><th className="p-3">Reprob.</th><th className="p-3">Promedio</th><th className="p-3">Densidad</th>
-                            {puedeEditar && <th className="p-3">Acciones</th>}
+                            <th className="p-3">Curso</th><th className="p-3">Corte</th><th className="p-3">Inscritos</th><th className="p-3">Activos</th><th className="p-3">Aprob.</th><th className="p-3">Reprob.</th>
+                            <th className="p-3">#REP_0</th><th className="p-3">S/NOT</th><th className="p-3">Promedio</th><th className="p-3" title="Promedio de reprobados sin ceros">Prom. repr. sin 0</th><th className="p-3">Activos %</th>
+                            <th className="p-3">Acciones</th>
                         </tr>
                     </thead>
                     <tbody>
                         {items.map((m) => (
                             <tr key={m.id} className="border-b" style={{ borderColor: 'var(--border-color)' }}>
-                                <td className="p-3 font-bold">{m.sigla}-{m.grupo}</td>
-                                <td className="p-3">{m.facultad}</td>
+                                <td className="p-3 font-bold whitespace-nowrap">{m.sigla}-{m.grupo}<div className="mt-1"><OrigenBadge valor={m.origen === 'MOODLE' ? 'MOODLE' : 'LOCAL'} /></div></td>
+                                <td className="p-3 whitespace-nowrap">{fechaCorta(m.fecha_corte)}</td>
                                 <td className="p-3">{m.inscritos}</td>
                                 <td className="p-3">{m.activos}</td>
-                                <td className="p-3">{m.aprobados}</td>
-                                <td className="p-3">{m.reprobados}</td>
+                                <td className="p-3 text-emerald-700 font-semibold">{m.aprobados}</td>
+                                <td className="p-3 text-rose-700 font-semibold">{m.reprobados}</td>
+                                <td className="p-3 text-purple-700">{m.rep_cero}</td>
+                                <td className="p-3">{m.sin_nota}</td>
                                 <td className="p-3 font-semibold">{m.promedio_notas}</td>
+                                <td className="p-3">{m.promedio_reprob_sin_cero}</td>
                                 <td className="p-3 font-bold">{m.densidad_pct}%</td>
-                                {puedeEditar && (
-                                    <td className="p-3 space-x-3 whitespace-nowrap">
-                                        <button onClick={() => iniciarEdicion(m)} className="text-blue-600 text-xs font-bold hover:underline cursor-pointer">Editar</button>
-                                        <button onClick={() => eliminar(m.id)} className="text-red-600 text-xs font-bold hover:underline cursor-pointer">Eliminar</button>
-                                    </td>
-                                )}
+                                <td className="p-3 space-x-3 whitespace-nowrap">
+                                    {m.aula_origen === 'MOODLE' && <button onClick={() => setSeguimientoId(m.aula_id)} className="text-emerald-700 text-xs font-bold hover:underline cursor-pointer">Estudiantes</button>}
+                                    {puedeEditar && m.origen !== 'MOODLE' && <button onClick={() => iniciarEdicion(m)} className="text-blue-600 text-xs font-bold hover:underline cursor-pointer">Editar</button>}
+                                    {puedeEditar && <button onClick={() => eliminar(m.id)} className="text-red-600 text-xs font-bold hover:underline cursor-pointer">Eliminar</button>}
+                                </td>
                             </tr>
                         ))}
                     </tbody>
                 </table>
             </div>
+            {seguimientoId && <SeguimientoPanel aulaId={seguimientoId} onClose={() => setSeguimientoId(null)} />}
         </div>
     );
 }
@@ -1050,8 +1397,9 @@ export function RiesgoView({ puedeEditar }) {
     const cargar = () => {
         api.get('/riesgo').then((r) => setItems(r.data));
         api.get('/apertura').then((r) => {
-            setAulas(r.data);
-            if (r.data[0] && !form.aula_id) setForm((f) => ({ ...f, aula_id: r.data[0].id }));
+            const locales = r.data.filter((a) => a.origen !== 'MOODLE');
+            setAulas(locales);
+            if (locales[0] && !form.aula_id) setForm((f) => ({ ...f, aula_id: locales[0].id }));
         }).catch(() => {});
     };
     useEffect(() => { cargar(); }, []);
@@ -1102,9 +1450,10 @@ export function RiesgoView({ puedeEditar }) {
     return (
         <div className="space-y-5">
             <h1 className="text-2xl font-extrabold">Evaluación de Deserción y Semáforos de Riesgo (CU5)</h1>
+            <p className="text-sm opacity-80">En las aulas de Moodle la deserción se calcula al sincronizar: estudiantes sin ingresar más de 21 días y alertas de 7, 14 y 21 días. La evaluación manual es solo para aulas sin Moodle.</p>
             <AlertBanner msg={msg} onClose={() => setMsg(null)} />
 
-            {puedeEditar && (
+            {puedeEditar && aulas.length > 0 && (
                 <form onSubmit={guardar} className="themed-card p-5 grid grid-cols-1 md:grid-cols-6 gap-3">
                     <select className="themed-input px-3 py-2 text-sm md:col-span-2" value={form.aula_id} onChange={(e) => setForm({ ...form, aula_id: e.target.value })}>
                         {aulas.map((a) => <option key={a.id} value={a.id}>{a.sigla}-{a.grupo} ({a.materia})</option>)}
@@ -1135,7 +1484,7 @@ export function RiesgoView({ puedeEditar }) {
                     <tbody>
                         {items.map((r) => (
                             <tr key={r.id} className="border-b" style={{ borderColor: 'var(--border-color)' }}>
-                                <td className="p-3 font-bold">{r.sigla}-{r.grupo}</td>
+                                <td className="p-3 font-bold whitespace-nowrap">{r.sigla}-{r.grupo}<div className="mt-1"><OrigenBadge valor={r.origen === 'MOODLE' ? 'MOODLE' : 'LOCAL'} /></div></td>
                                 <td className="p-3">{r.facultad}</td>
                                 <td className="p-3">{r.total_inscritos}</td>
                                 <td className="p-3">{r.retiros}</td>
@@ -1145,7 +1494,7 @@ export function RiesgoView({ puedeEditar }) {
                                 <td className="p-3 text-xs">{r.observacion || '-'}</td>
                                 {puedeEditar && (
                                     <td className="p-3 space-x-3 whitespace-nowrap">
-                                        <button onClick={() => iniciarEdicion(r)} className="text-blue-600 text-xs font-bold hover:underline cursor-pointer">Editar</button>
+                                        {r.origen !== 'MOODLE' && <button onClick={() => iniciarEdicion(r)} className="text-blue-600 text-xs font-bold hover:underline cursor-pointer">Editar</button>}
                                         <button onClick={() => eliminar(r.id)} className="text-red-600 text-xs font-bold hover:underline cursor-pointer">Eliminar</button>
                                     </td>
                                 )}
